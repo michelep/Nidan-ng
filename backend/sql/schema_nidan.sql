@@ -1,0 +1,840 @@
+-- ============================================================================
+-- Schema SQL MariaDB per Nidan-ng (allineato allo stato attuale del database)
+--
+-- Cosa fa questo script:
+-- - Crea il database `nidan` (se non esistente) e seleziona charset/collation correnti.
+-- - Definisce tutte le tabelle applicative: utenti/gruppi/ACL, reti, agenti,
+--   pianificazioni, job di scansione, inventario host/porte/storico, eventi di rete,
+--   tecnologie, CVE/CWE, vulnerabilità, change management, audit log, webhook,
+--   monitoraggio attivo, notifiche, storico scansioni nuclei e migrazioni.
+-- - Inizializza il gruppo `Admins` con accesso completo (read + write) su tutte le
+--   funzionalità e inserisce le tecnologie di base monitorate.
+-- ============================================================================
+
+CREATE DATABASE IF NOT EXISTS `nidan`
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_general_ci;
+
+USE `nidan`;
+
+
+CREATE TABLE IF NOT EXISTS `users` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `username` varchar(120) NOT NULL,
+  `email` varchar(255) NOT NULL,
+  `auth_provider` enum('local','ldap') NOT NULL,
+  `password_hash` varchar(255) DEFAULT NULL,
+  `role` enum('admin','operator','viewer') NOT NULL,
+  `language` varchar(8) NOT NULL DEFAULT 'en',
+  `is_active` tinyint(1) NOT NULL,
+  `last_login_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `username` (`username`),
+  UNIQUE KEY `email` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `contacts` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) DEFAULT NULL,
+  `first_name` varchar(120) NOT NULL,
+  `last_name` varchar(120) NOT NULL,
+  `tax_code` varchar(16) NOT NULL,
+  `email` varchar(255) NOT NULL,
+  `notes` text DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `tax_code` (`tax_code`),
+  KEY `user_id` (`user_id`),
+  CONSTRAINT `contacts_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `user_groups` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(120) NOT NULL,
+  `description` text DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `user_group_members` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `group_id` int(11) NOT NULL,
+  `member_type` enum('user','contact') NOT NULL,
+  `user_id` int(11) DEFAULT NULL,
+  `contact_id` int(11) DEFAULT NULL,
+  `role_in_group` varchar(80) NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `group_id` (`group_id`),
+  KEY `user_id` (`user_id`),
+  KEY `contact_id` (`contact_id`),
+  CONSTRAINT `user_group_members_ibfk_1` FOREIGN KEY (`group_id`) REFERENCES `user_groups` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `user_group_members_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `user_group_members_ibfk_3` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `group_acl_rules` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `group_id` int(11) NOT NULL,
+  `feature` varchar(64) NOT NULL,
+  `can_read` tinyint(1) NOT NULL,
+  `can_write` tinyint(1) NOT NULL,
+  `updated_by` int(11) DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_group_acl_feature` (`group_id`,`feature`),
+  KEY `updated_by` (`updated_by`),
+  CONSTRAINT `group_acl_rules_ibfk_1` FOREIGN KEY (`group_id`) REFERENCES `user_groups` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `group_acl_rules_ibfk_2` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `sites` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `code` varchar(64) DEFAULT NULL,
+  `parent_site_id` int(11) DEFAULT NULL,
+  `description` text DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_sites_name` (`name`),
+  KEY `idx_sites_parent` (`parent_site_id`),
+  CONSTRAINT `sites_ibfk_1` FOREIGN KEY (`parent_site_id`) REFERENCES `sites` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `ack_policies` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `ack_criticalities_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`ack_criticalities_json`)),
+  `override_high_severity` tinyint(1) NOT NULL DEFAULT 1,
+  `bulk_spike_threshold` int(11) NOT NULL DEFAULT 5,
+  `is_default` tinyint(1) NOT NULL DEFAULT 0,
+  `site_id` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_ack_policies_name` (`name`),
+  KEY `idx_ack_policies_default` (`is_default`),
+  KEY `idx_ack_policies_site` (`site_id`),
+  CONSTRAINT `ack_policies_ibfk_1` FOREIGN KEY (`site_id`) REFERENCES `sites` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `scan_networks` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `site_id` int(11) DEFAULT NULL,
+  `vlan_id` int(11) DEFAULT NULL,
+  `default_criticality` enum('critical','important','relevant','normal','negligible') NOT NULL DEFAULT 'normal',
+  `cidr` varchar(64) NOT NULL,
+  `description` text DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`),
+  KEY `created_by` (`created_by`),
+  KEY `idx_scan_networks_site` (`site_id`),
+  CONSTRAINT `scan_networks_ibfk_1` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `scan_networks_ibfk_site` FOREIGN KEY (`site_id`) REFERENCES `sites` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `scan_agents` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `token_hash` varchar(64) NOT NULL,
+  `zone_label` varchar(120) DEFAULT NULL,
+  `network_id` int(11) DEFAULT NULL,
+  `ip_address` varchar(45) DEFAULT NULL,
+  `version` varchar(64) DEFAULT NULL,
+  `capabilities` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`capabilities`)),
+  `status` enum('online','offline','busy') NOT NULL,
+  `is_active` tinyint(1) NOT NULL,
+  `last_heartbeat` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`),
+  UNIQUE KEY `token_hash` (`token_hash`),
+  KEY `network_id` (`network_id`),
+  CONSTRAINT `scan_agents_ibfk_1` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `scan_schedules` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `network_id` int(11) NOT NULL,
+  `name` varchar(150) NOT NULL,
+  `scan_type` enum('tcp','udp','both') NOT NULL,
+  `scan_mode` enum('quick','standard','deep','banner_only') NOT NULL,
+  `tcp_ports_spec` varchar(512) NOT NULL,
+  `udp_ports_spec` varchar(512) NOT NULL,
+  `timeout_seconds` decimal(4,2) NOT NULL,
+  `concurrency` int(11) NOT NULL,
+  `schedule_type` enum('manual','interval','cron') NOT NULL,
+  `interval_minutes` int(11) DEFAULT NULL,
+  `cron_expr` varchar(100) DEFAULT NULL,
+  `is_enabled` tinyint(1) NOT NULL,
+  `last_run_at` datetime DEFAULT NULL,
+  `next_run_at` datetime DEFAULT NULL,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `network_id` (`network_id`),
+  KEY `created_by` (`created_by`),
+  CONSTRAINT `scan_schedules_ibfk_1` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `scan_schedules_ibfk_2` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `scan_jobs` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `network_id` int(11) DEFAULT NULL,
+  `schedule_id` int(11) DEFAULT NULL,
+  `agent_id` int(11) DEFAULT NULL,
+  `agent_name` varchar(150) DEFAULT NULL,
+  `requested_by` int(11) DEFAULT NULL,
+  `targets` text NOT NULL,
+  `scan_type` enum('tcp','udp','both') NOT NULL,
+  `scan_mode` enum('quick','standard','deep','banner_only') NOT NULL,
+  `status` enum('queued','running','completed','failed') NOT NULL,
+  `started_at` datetime DEFAULT NULL,
+  `finished_at` datetime DEFAULT NULL,
+  `result_payload` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`result_payload`)),
+  `error_message` text DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `network_id` (`network_id`),
+  KEY `schedule_id` (`schedule_id`),
+  KEY `agent_id` (`agent_id`),
+  KEY `requested_by` (`requested_by`),
+  CONSTRAINT `scan_jobs_ibfk_1` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `scan_jobs_ibfk_2` FOREIGN KEY (`schedule_id`) REFERENCES `scan_schedules` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `scan_jobs_ibfk_3` FOREIGN KEY (`agent_id`) REFERENCES `scan_agents` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `scan_jobs_ibfk_4` FOREIGN KEY (`requested_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `hosts` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `ip_address` varchar(45) NOT NULL,
+  `site_id` int(11) DEFAULT NULL,
+  `network_id` int(11) DEFAULT NULL,
+  `device_role` varchar(64) DEFAULT NULL,
+  `mac_address` varchar(17) DEFAULT NULL,
+  `fingerprint` varchar(80) DEFAULT NULL,
+  `hostname` varchar(255) DEFAULT NULL,
+  `os_guess` varchar(255) DEFAULT NULL,
+  `status` enum('up','down','unknown') NOT NULL,
+  `criticality` enum('critical','important','relevant','normal','negligible') NOT NULL DEFAULT 'normal',
+  `vuln_scan_enabled` tinyint(1) NOT NULL DEFAULT 0,
+  `risk_level` enum('critical','danger','warning','normal') NOT NULL DEFAULT 'normal',
+  `first_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_scanned_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ip_address` (`ip_address`),
+  KEY `idx_hosts_fingerprint` (`fingerprint`),
+  KEY `idx_hosts_status_criticality` (`status`,`criticality`),
+  KEY `idx_hosts_site_status` (`site_id`,`status`),
+  KEY `idx_hosts_network_id` (`network_id`),
+  CONSTRAINT `hosts_ibfk_site` FOREIGN KEY (`site_id`) REFERENCES `sites` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `hosts_ibfk_network` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `snmp_profiles` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `version` enum('v1','v2c','v3') NOT NULL DEFAULT 'v2c',
+  `security_level` varchar(32) DEFAULT NULL,
+  `username` varchar(120) DEFAULT NULL,
+  `auth_protocol` varchar(32) DEFAULT NULL,
+  `priv_protocol` varchar(32) DEFAULT NULL,
+  `community_encrypted` text DEFAULT NULL,
+  `auth_password_encrypted` text DEFAULT NULL,
+  `priv_password_encrypted` text DEFAULT NULL,
+  `port` int(11) NOT NULL DEFAULT 161,
+  `timeout_seconds` decimal(5,2) NOT NULL DEFAULT 2.00,
+  `retries` int(11) NOT NULL DEFAULT 1,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_snmp_profiles_name` (`name`),
+  KEY `idx_snmp_profiles_active` (`is_active`),
+  CONSTRAINT `snmp_profiles_ibfk_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `topology_edges` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `source_host_id` int(11) NOT NULL,
+  `target_host_id` int(11) DEFAULT NULL,
+  `protocol` enum('lldp','cdp','manual','fdb') NOT NULL,
+  `local_if` varchar(120) DEFAULT NULL,
+  `remote_sys_name` varchar(255) DEFAULT NULL,
+  `remote_chassis_id` varchar(120) DEFAULT NULL,
+  `remote_port` varchar(120) DEFAULT NULL,
+  `agent_id` int(11) DEFAULT NULL,
+  `stale_count` int(11) NOT NULL DEFAULT 0,
+  `first_seen_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `last_seen_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_topology_edges_source` (`source_host_id`,`protocol`),
+  KEY `idx_topology_edges_target` (`target_host_id`),
+  KEY `idx_topology_edges_last_seen` (`last_seen_at`),
+  CONSTRAINT `topology_edges_ibfk_source` FOREIGN KEY (`source_host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `topology_edges_ibfk_target` FOREIGN KEY (`target_host_id`) REFERENCES `hosts` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `topology_edges_ibfk_agent` FOREIGN KEY (`agent_id`) REFERENCES `scan_agents` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `tags` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(80) NOT NULL,
+  `color` varchar(16) DEFAULT NULL,
+  `description` varchar(255) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_tags` (
+  `host_id` int(11) NOT NULL,
+  `tag_id` int(11) NOT NULL,
+  `assigned_by` int(11) DEFAULT NULL,
+  `assigned_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`host_id`,`tag_id`),
+  KEY `tag_id` (`tag_id`),
+  KEY `assigned_by` (`assigned_by`),
+  CONSTRAINT `host_tags_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_tags_ibfk_2` FOREIGN KEY (`tag_id`) REFERENCES `tags` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_tags_ibfk_3` FOREIGN KEY (`assigned_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_assignments` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `assignment_kind` enum('user','contact','group') NOT NULL,
+  `user_id` int(11) DEFAULT NULL,
+  `contact_id` int(11) DEFAULT NULL,
+  `group_id` int(11) DEFAULT NULL,
+  `responsibility` enum('technical','administrative','assignee') NOT NULL,
+  `notes` varchar(500) DEFAULT NULL,
+  `assigned_by` int(11) DEFAULT NULL,
+  `assigned_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `host_id` (`host_id`),
+  KEY `user_id` (`user_id`),
+  KEY `contact_id` (`contact_id`),
+  KEY `group_id` (`group_id`),
+  KEY `assigned_by` (`assigned_by`),
+  CONSTRAINT `host_assignments_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_assignments_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_assignments_ibfk_3` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_assignments_ibfk_4` FOREIGN KEY (`group_id`) REFERENCES `user_groups` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_assignments_ibfk_5` FOREIGN KEY (`assigned_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_notes` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `user_id` int(11) DEFAULT NULL,
+  `author_name` varchar(150) DEFAULT NULL,
+  `note` text NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_host_notes_host_time` (`host_id`,`created_at`),
+  CONSTRAINT `host_notes_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_notes_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `ports` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `port_number` int(11) NOT NULL,
+  `protocol` enum('tcp','udp') NOT NULL,
+  `state` enum('open','closed','filtered','open_filtered') NOT NULL,
+  `service_name` varchar(120) DEFAULT NULL,
+  `daemon_name` varchar(120) DEFAULT NULL,
+  `daemon_version` varchar(100) DEFAULT NULL,
+  `banner_raw` text DEFAULT NULL,
+  `first_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_ports_host_port_proto` (`host_id`,`port_number`,`protocol`),
+  CONSTRAINT `ports_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `port_history` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `port_id` int(11) DEFAULT NULL,
+  `scan_job_id` int(11) DEFAULT NULL,
+  `port_number` int(11) NOT NULL,
+  `protocol` enum('tcp','udp') NOT NULL,
+  `event_type` enum('opened','closed','banner_changed','daemon_changed','observed') NOT NULL,
+  `state` enum('open','closed','filtered','open_filtered') NOT NULL,
+  `service_name` varchar(120) DEFAULT NULL,
+  `daemon_name` varchar(120) DEFAULT NULL,
+  `daemon_version` varchar(100) DEFAULT NULL,
+  `banner_hash` varchar(64) DEFAULT NULL,
+  `banner_raw` text DEFAULT NULL,
+  `observed_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `host_id` (`host_id`),
+  KEY `port_id` (`port_id`),
+  KEY `scan_job_id` (`scan_job_id`),
+  CONSTRAINT `port_history_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `port_history_ibfk_2` FOREIGN KEY (`port_id`) REFERENCES `ports` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `port_history_ibfk_3` FOREIGN KEY (`scan_job_id`) REFERENCES `scan_jobs` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `network_change_events` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `scan_job_id` int(11) DEFAULT NULL,
+  `network_id` int(11) DEFAULT NULL,
+  `host_id` int(11) DEFAULT NULL,
+  `port_id` int(11) DEFAULT NULL,
+  `event_type` enum('host_discovered','host_up','host_down','host_removed','service_discovered','service_closed','service_changed','vulnerability_discovered','monitor_notification','nuclei_scan') NOT NULL,
+  `severity` enum('info','low','medium','high','critical') NOT NULL DEFAULT 'info',
+  `requires_ack` tinyint(1) NOT NULL DEFAULT 0,
+  `ip_address` varchar(45) NOT NULL,
+  `port_number` int(11) DEFAULT NULL,
+  `protocol` enum('tcp','udp') DEFAULT NULL,
+  `summary` varchar(255) NOT NULL,
+  `details_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`details_json`)),
+  `acknowledged` tinyint(1) NOT NULL,
+  `acknowledged_by` int(11) DEFAULT NULL,
+  `acknowledged_at` datetime DEFAULT NULL,
+  `detected_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `scan_job_id` (`scan_job_id`),
+  KEY `network_id` (`network_id`),
+  KEY `host_id` (`host_id`),
+  KEY `port_id` (`port_id`),
+  KEY `acknowledged_by` (`acknowledged_by`),
+  KEY `idx_nce_ack_requires` (`acknowledged`,`requires_ack`,`detected_at`),
+  CONSTRAINT `network_change_events_ibfk_1` FOREIGN KEY (`scan_job_id`) REFERENCES `scan_jobs` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `network_change_events_ibfk_2` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `network_change_events_ibfk_3` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `network_change_events_ibfk_4` FOREIGN KEY (`port_id`) REFERENCES `ports` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `network_change_events_ibfk_5` FOREIGN KEY (`acknowledged_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `technologies` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(120) NOT NULL,
+  `vendor` varchar(120) DEFAULT NULL,
+  `category` enum('os','web_server','database','runtime','network_service','other') NOT NULL,
+  `cpe_prefix` varchar(255) DEFAULT NULL,
+  `is_tracked` tinyint(1) NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_technologies_name_vendor` (`name`,`vendor`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_technologies` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `port_id` int(11) DEFAULT NULL,
+  `technology_id` int(11) NOT NULL,
+  `detected_version` varchar(100) DEFAULT NULL,
+  `source` enum('scanner_fingerprint','banner','enrichment_plugin','manual') NOT NULL,
+  `confidence` enum('high','medium','low') NOT NULL,
+  `first_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_host_tech_port_version` (`host_id`,`technology_id`,`port_id`,`detected_version`),
+  KEY `port_id` (`port_id`),
+  KEY `technology_id` (`technology_id`),
+  CONSTRAINT `host_technologies_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_technologies_ibfk_2` FOREIGN KEY (`port_id`) REFERENCES `ports` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `host_technologies_ibfk_3` FOREIGN KEY (`technology_id`) REFERENCES `technologies` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `cwe_entries` (
+  `cwe_id` varchar(20) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `description` text DEFAULT NULL,
+  `url` varchar(512) DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`cwe_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `cve_entries` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `cve_id` varchar(32) NOT NULL,
+  `summary` text NOT NULL,
+  `cvss_v3_score` decimal(3,1) DEFAULT NULL,
+  `cvss_v4_score` decimal(3,1) DEFAULT NULL,
+  `severity` enum('none','low','medium','high','critical') NOT NULL,
+  `published_at` datetime DEFAULT NULL,
+  `modified_at` datetime DEFAULT NULL,
+  `source_feed` varchar(64) NOT NULL,
+  `raw_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`raw_json`)),
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `cve_id` (`cve_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `cve_cwe_links` (
+  `cve_id` varchar(32) NOT NULL,
+  `cwe_id` varchar(20) NOT NULL,
+  PRIMARY KEY (`cve_id`,`cwe_id`),
+  KEY `cwe_id` (`cwe_id`),
+  CONSTRAINT `cve_cwe_links_ibfk_1` FOREIGN KEY (`cve_id`) REFERENCES `cve_entries` (`cve_id`) ON DELETE CASCADE,
+  CONSTRAINT `cve_cwe_links_ibfk_2` FOREIGN KEY (`cwe_id`) REFERENCES `cwe_entries` (`cwe_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `cve_affected_technologies` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `cve_id` varchar(32) NOT NULL,
+  `technology_id` int(11) NOT NULL,
+  `version_start_including` varchar(100) DEFAULT NULL,
+  `version_start_excluding` varchar(100) DEFAULT NULL,
+  `version_end_including` varchar(100) DEFAULT NULL,
+  `version_end_excluding` varchar(100) DEFAULT NULL,
+  `is_vulnerable` tinyint(1) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `cve_id` (`cve_id`),
+  KEY `technology_id` (`technology_id`),
+  CONSTRAINT `cve_affected_technologies_ibfk_1` FOREIGN KEY (`cve_id`) REFERENCES `cve_entries` (`cve_id`) ON DELETE CASCADE,
+  CONSTRAINT `cve_affected_technologies_ibfk_2` FOREIGN KEY (`technology_id`) REFERENCES `technologies` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `vulnerabilities` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `cve_id` varchar(32) DEFAULT NULL,
+  `external_ref` varchar(128) DEFAULT NULL,
+  `title` varchar(255) NOT NULL,
+  `description` text DEFAULT NULL,
+  `severity` enum('none','low','medium','high','critical') NOT NULL,
+  `cvss_score` decimal(3,1) DEFAULT NULL,
+  `remediation` text DEFAULT NULL,
+  `reference_url` varchar(512) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `cve_id` (`cve_id`),
+  CONSTRAINT `vulnerabilities_ibfk_1` FOREIGN KEY (`cve_id`) REFERENCES `cve_entries` (`cve_id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_vulnerabilities` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `port_id` int(11) DEFAULT NULL,
+  `vulnerability_id` int(11) NOT NULL,
+  `source` enum('cve_matcher','enrichment_plugin','scanner','manual') NOT NULL,
+  `status` enum('open','mitigated','accepted_risk','false_positive','closed') NOT NULL,
+  `evidence` text DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `first_detected_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `resolved_at` datetime DEFAULT NULL,
+  `updated_by` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `host_id` (`host_id`),
+  KEY `port_id` (`port_id`),
+  KEY `vulnerability_id` (`vulnerability_id`),
+  KEY `updated_by` (`updated_by`),
+  CONSTRAINT `host_vulnerabilities_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_vulnerabilities_ibfk_2` FOREIGN KEY (`port_id`) REFERENCES `ports` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `host_vulnerabilities_ibfk_3` FOREIGN KEY (`vulnerability_id`) REFERENCES `vulnerabilities` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_vulnerabilities_ibfk_4` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `change_requests` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `code` varchar(64) NOT NULL,
+  `title` varchar(255) NOT NULL,
+  `description` text DEFAULT NULL,
+  `change_type` enum('standard','normal','emergency') NOT NULL,
+  `status` enum('draft','pending_approval','approved','in_progress','completed','rolled_back','rejected','cancelled') NOT NULL,
+  `planned_start_at` datetime DEFAULT NULL,
+  `planned_end_at` datetime DEFAULT NULL,
+  `actual_start_at` datetime DEFAULT NULL,
+  `actual_end_at` datetime DEFAULT NULL,
+  `requested_by_user_id` int(11) DEFAULT NULL,
+  `approved_by_user_id` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `code` (`code`),
+  KEY `requested_by_user_id` (`requested_by_user_id`),
+  KEY `approved_by_user_id` (`approved_by_user_id`),
+  CONSTRAINT `change_requests_ibfk_1` FOREIGN KEY (`requested_by_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `change_requests_ibfk_2` FOREIGN KEY (`approved_by_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `change_host_links` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `change_id` int(11) NOT NULL,
+  `host_id` int(11) NOT NULL,
+  `expected_changes` text DEFAULT NULL,
+  `drift_status` enum('pending','compliant','unexpected_drift','unverified') NOT NULL,
+  `verified_at` datetime DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_change_host` (`change_id`,`host_id`),
+  KEY `host_id` (`host_id`),
+  CONSTRAINT `change_host_links_ibfk_1` FOREIGN KEY (`change_id`) REFERENCES `change_requests` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `change_host_links_ibfk_2` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `action_logs` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) DEFAULT NULL,
+  `username` varchar(120) DEFAULT NULL,
+  `action` varchar(100) NOT NULL,
+  `entity_type` varchar(64) DEFAULT NULL,
+  `entity_id` varchar(64) DEFAULT NULL,
+  `description` varchar(500) NOT NULL,
+  `metadata_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`metadata_json`)),
+  `ip_address` varchar(45) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `user_id` (`user_id`),
+  CONSTRAINT `action_logs_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `webhook_endpoints` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `url` varchar(512) NOT NULL,
+  `secret` varchar(255) DEFAULT NULL,
+  `event_types` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`event_types`)),
+  `is_active` tinyint(1) NOT NULL,
+  `created_by` int(11) DEFAULT NULL,
+  `last_status` varchar(32) DEFAULT NULL,
+  `last_triggered_at` datetime DEFAULT NULL,
+  `last_error` text DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`),
+  KEY `created_by` (`created_by`),
+  CONSTRAINT `webhook_endpoints_ibfk_1` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `notification_channels` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `channel_type` enum('mail','telegram','webhook') NOT NULL,
+  `config` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`config`)),
+  `allowed_criticalities_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`allowed_criticalities_json`)),
+  `min_severity` enum('info','low','medium','high','critical') NOT NULL DEFAULT 'info',
+  `include_high_sev_override` tinyint(1) DEFAULT NULL,
+  `delivery_mode` enum('realtime','digest_15m','digest_1h') NOT NULL DEFAULT 'realtime',
+  `is_active` tinyint(1) NOT NULL,
+  `created_by` int(11) DEFAULT NULL,
+  `last_status` varchar(32) DEFAULT NULL,
+  `last_triggered_at` datetime DEFAULT NULL,
+  `last_error` text DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`),
+  KEY `created_by` (`created_by`),
+  CONSTRAINT `notification_channels_ibfk_1` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_monitors` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `name` varchar(150) DEFAULT NULL,
+  `monitor_type` enum('ping','tcp','http') NOT NULL,
+  `port` int(11) DEFAULT NULL,
+  `path` varchar(512) DEFAULT NULL,
+  `use_tls` tinyint(1) NOT NULL,
+  `is_enabled` tinyint(1) NOT NULL,
+  `check_interval_seconds` int(11) NOT NULL,
+  `timeout_seconds` decimal(5,2) NOT NULL,
+  `failure_threshold` int(11) NOT NULL,
+  `action_type` enum('none','webhook','notification') NOT NULL,
+  `action_webhook_id` int(11) DEFAULT NULL,
+  `action_notification_id` int(11) DEFAULT NULL,
+  `agent_id` int(11) DEFAULT NULL,
+  `last_status` enum('unknown','up','down') NOT NULL,
+  `consecutive_failures` int(11) NOT NULL,
+  `consecutive_successes` int(11) NOT NULL,
+  `last_checked_at` datetime DEFAULT NULL,
+  `last_success_at` datetime DEFAULT NULL,
+  `last_failure_at` datetime DEFAULT NULL,
+  `last_error` varchar(500) DEFAULT NULL,
+  `next_check_at` datetime DEFAULT NULL,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `host_id` (`host_id`),
+  KEY `action_webhook_id` (`action_webhook_id`),
+  KEY `action_notification_id` (`action_notification_id`),
+  KEY `agent_id` (`agent_id`),
+  KEY `created_by` (`created_by`),
+  CONSTRAINT `host_monitors_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_monitors_ibfk_2` FOREIGN KEY (`action_webhook_id`) REFERENCES `webhook_endpoints` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `host_monitors_ibfk_3` FOREIGN KEY (`action_notification_id`) REFERENCES `notification_channels` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `host_monitors_ibfk_4` FOREIGN KEY (`agent_id`) REFERENCES `scan_agents` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `host_monitors_ibfk_5` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_monitor_checks` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `monitor_id` int(11) NOT NULL,
+  `host_id` int(11) NOT NULL,
+  `checked_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `ok` tinyint(1) NOT NULL,
+  `latency_ms` int(11) DEFAULT NULL,
+  `detail` varchar(500) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_monitor_checks_monitor_time` (`monitor_id`,`checked_at`),
+  KEY `idx_monitor_checks_host_time` (`host_id`,`checked_at`),
+  CONSTRAINT `host_monitor_checks_ibfk_1` FOREIGN KEY (`monitor_id`) REFERENCES `host_monitors` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_monitor_checks_ibfk_2` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `notification_history` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `channel_id` int(11) DEFAULT NULL,
+  `channel_name` varchar(150) DEFAULT NULL,
+  `channel_type` varchar(32) DEFAULT NULL,
+  `monitor_id` int(11) DEFAULT NULL,
+  `host_id` int(11) DEFAULT NULL,
+  `subject` varchar(255) NOT NULL,
+  `message` text DEFAULT NULL,
+  `payload_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`payload_json`)),
+  `success` tinyint(1) NOT NULL,
+  `error` text DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `channel_id` (`channel_id`),
+  KEY `monitor_id` (`monitor_id`),
+  KEY `host_id` (`host_id`),
+  CONSTRAINT `notification_history_ibfk_1` FOREIGN KEY (`channel_id`) REFERENCES `notification_channels` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `notification_history_ibfk_2` FOREIGN KEY (`monitor_id`) REFERENCES `host_monitors` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `notification_history_ibfk_3` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_nuclei_scans` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `scan_job_id` int(11) DEFAULT NULL,
+  `risk_level` enum('critical','danger','warning','normal') NOT NULL,
+  `findings_count` int(11) NOT NULL,
+  `critical_count` int(11) NOT NULL,
+  `high_count` int(11) NOT NULL,
+  `medium_count` int(11) NOT NULL,
+  `low_count` int(11) NOT NULL,
+  `info_count` int(11) NOT NULL,
+  `findings_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`findings_json`)),
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `scan_job_id` (`scan_job_id`),
+  KEY `idx_host_nuclei_scans_host_time` (`host_id`,`created_at`),
+  CONSTRAINT `host_nuclei_scans_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `host_nuclei_scans_ibfk_2` FOREIGN KEY (`scan_job_id`) REFERENCES `scan_jobs` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `schema_migrations` (
+  `version` varchar(128) NOT NULL,
+  `applied_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- Policy ACK di default (mantiene compatibilità con l'installazione pulita)
+INSERT INTO ack_policies (name, ack_criticalities_json, override_high_severity, bulk_spike_threshold, is_default)
+SELECT 'Default', JSON_ARRAY('critical', 'important'), 1, 5, 1
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM ack_policies WHERE is_default = 1);
+
+-- ----------------------------------------------------------------------------
+-- 7. Seed Iniziale: Gruppo Admins, Regole ACL Complete e Tecnologie Base
+-- ----------------------------------------------------------------------------
+
+INSERT IGNORE INTO user_groups (name, description)
+VALUES ('Admins', 'Amministratori con accesso completo in lettura e scrittura su tutte le funzionalità e configurazioni ACL');
+
+INSERT IGNORE INTO user_group_members (group_id, member_type, user_id, role_in_group)
+SELECT g.id, 'user', u.id, 'admin'
+FROM user_groups g
+CROSS JOIN users u
+WHERE g.name = 'Admins' AND u.role = 'admin';
+
+INSERT INTO group_acl_rules (group_id, feature, can_read, can_write)
+SELECT g.id, f.feature, 1, 1
+FROM user_groups g
+CROSS JOIN (
+    SELECT 'dashboard' AS feature UNION ALL
+    SELECT 'network_map' UNION ALL
+    SELECT 'networks' UNION ALL
+    SELECT 'schedules' UNION ALL
+    SELECT 'agents' UNION ALL
+    SELECT 'hosts' UNION ALL
+    SELECT 'contacts_groups' UNION ALL
+    SELECT 'vulnerabilities' UNION ALL
+    SELECT 'changes' UNION ALL
+    SELECT 'intel' UNION ALL
+    SELECT 'logs' UNION ALL
+    SELECT 'webhooks' UNION ALL
+    SELECT 'monitoring' UNION ALL
+    SELECT 'notifications' UNION ALL
+    SELECT 'users'
+) f
+WHERE g.name = 'Admins'
+ON DUPLICATE KEY UPDATE can_read = 1, can_write = 1;
+
+INSERT IGNORE INTO technologies (name, vendor, category, is_tracked)
+VALUES
+    ('openssh', 'openbsd', 'network_service', 1),
+    ('nginx', 'nginx', 'web_server', 1),
+    ('apache', 'apache', 'web_server', 1),
+    ('mysql', 'oracle', 'database', 1),
+    ('mariadb', 'mariadb', 'database', 1),
+    ('postgresql', 'postgresql', 'database', 1),
+    ('redis', 'redis', 'database', 1),
+    ('php', 'php', 'runtime', 1);

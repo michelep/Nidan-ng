@@ -1,0 +1,38 @@
+Avvio Rapido su una Macchina Agente
+
+Copia la cartella agent/ (con agent/__init__.py vuoto dentro agent/) sulla macchina posizionata nel segmento di rete da scansionare.
+
+Crea agent/.env con:
+
+NIDAN_AGENT_MASTER_URL=http://<IP_O_HOST_MASTER>:8000/api/v1
+NIDAN_AGENT_TOKEN=<TOKEN_GENERATO_DALLA_UI_AGENTI>
+NIDAN_AGENT_POLL_INTERVAL=10
+NIDAN_AGENT_MAX_WORKERS=32
+NIDAN_AGENT_MAX_TARGETS=4096
+
+NIDAN_AGENT_MAX_TARGETS limita il numero massimo di indirizzi espandibili da un singolo job
+(CIDR/range): protegge da espansioni enormi (es. /8). I target accettano CIDR, range IPv4
+(es. 10.0.0.1-10.0.0.20), singoli IP e hostname (risolti in IP).
+
+Dalla directory padre di agent/, avvia l'agente:
+
+python3 -m agent.main
+
+Verifica: l'agente comparirà come online nella sezione Agenti del frontend PHP, preleverà solo le scansioni appartenenti al proprio network_id (o assegnate direttamente a lui) e restituirà i risultati con agent_name valorizzato.
+
+
+SNMP (opzionale)
+----------------
+La capability agente `snmp` usa Net-SNMP `snmpbulkwalk` (pacchetto `snmp`/`net-snmp-tools`) per raccogliere
+identità, interfacce, neighbor LLDP/CDP, ARP e FDB in una fase separata con budget e
+concorrenza dedicati. Installare il binario `snmpbulkwalk` sulle macchine agente.
+
+Le credenziali SNMP NON vengono inviate dal master nel payload job. Configurarle
+localmente nell'agente tramite file JSON (`snmp_profiles`) o variabile d'ambiente
+`NIDAN_AGENT_SNMP_PROFILES` (JSON), ad esempio:
+
+NIDAN_AGENT_SNMP_PROFILES={"core-snmp":{"community":"..."}}
+
+Parametri opzionali: NIDAN_AGENT_SNMP_ENABLED, NIDAN_AGENT_SNMP_BUDGET_SECONDS,
+NIDAN_AGENT_SNMP_MAX_WORKERS, NIDAN_AGENT_SNMP_MAX_TARGETS,
+NIDAN_AGENT_SNMP_RATE_LIMIT_SECONDS.

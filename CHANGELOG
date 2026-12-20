@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to **Nidan-ng** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.0.1] - 2026-12-16
+
+Prima release pubblica di Nidan-ng.
+
+### Added
+
+- **Backend FastAPI** con autenticazione JWT, provider locale e LDAP, e gestione ACL per funzionalità (lettura/scrittura).
+- **Frontend PHP** con console web, login/logout, gestione sessione, menu laterale, pagine di gestione e pagina "Informazioni".
+- **Inventario nodi**: host, porte TCP/UDP, storico porte, tecnologie rilevate, tag e assegnazioni a utenti/contatti/gruppi.
+- **Motore di scansione**: scansioni locali e distribuite tramite agenti, pianificazioni manuali/intervallo/cron, storico job e risultati.
+- **Agenti distribuiti**: registrazione con token monouso (hash SHA-256), heartbeat, polling job, invio risultati, servizio systemd.
+- **Rilevamento MAC e fingerprint host**: riconoscimento dello stesso host su cambio IP (reti DHCP) tramite MAC o fingerprint di servizi/hostname.
+- **Eventi di rete**: eventi per nuovo host, host up/down, host rimosso, nuovo servizio, servizio chiuso/modificato, nuova vulnerabilità; pagina dedicata con ricerca, ordinamento, filtro e paginazione (25 righe/pagina).
+- **Webhook**: sottoscrizione per tipo di evento, firma HMAC-SHA256, log delle consegne tramite audit log.
+- **Threat Intelligence**: sincronizzazione feed NVD CVE/CWE e CISA KEV, catalogo tecnologie, correlazione CVE/versioni e plugin di enrichment.
+- **Vulnerabilità**: riscontri per host, stato (open/mitigated/accepted_risk/false_positive/closed), note e storico.
+- **Change Management**: change request, collegamento host e verifica del drift.
+- **Dashboard**: riepilogo operativo, grafici Chart.js (distribuzione nodi con elenco IP attivi, top 10 servizi rilevati con ripartizione TCP/UDP, andamento IP presenti nelle ultime 24 ore).
+- **Service Tag Cloud**: pagina con tutti i servizi rilevati come badge dimensionati per numero di host, con elenco host per servizio.
+- **Preferenze utente**: modifica email e cambio password per account locali.
+- **Audit log**: registrazione delle azioni utente, degli eventi e delle consegne webhook.
+- **Installer database** (`install.py`): rilevamento database esistente, migrazioni strutturali incrementali, reset completo del database, bootstrap utente admin e reset password.
+- **Documentazione/licenza**: `CHANGELOG`, `LICENSE` (GNU GPL v3), versione applicazione `0.0.1` esposta da frontend e backend.
+- **Internazionalizzazione frontend**: modulo `LangTools` con dizionario `lang/en.php` (default inglese) e `lang/it.php`, selettore lingua EN/IT in topbar e login.
+
+### Security
+
+- Password hashate con Argon2; token agente salvati solo come hash; JWT firmato; firma HMAC opzionale per i webhook.
+- Nessuna credenziale o file `.env` versionato; virtualenv e dipendenze escluse dal repository tramite `.gitignore`.
+
+[0.0.1]: https://www.zerozone.it

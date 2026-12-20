@@ -1,0 +1,38 @@
+[Unit]
+Description=Nidan-ng Distributed Network Scanner Agent
+Documentation=file:///opt/nidan-ng/agent/README
+After=network-online.target
+Wants=network-online.target
+# Non fermare il servizio in caso di riavvii ravvicinati (gestiti da Restart=).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nidan
+Group=nidan
+# Il package `agent` si trova in /opt/nidan-ng/agent, quindi il parent va nel PYTHONPATH.
+WorkingDirectory=/opt/nidan-ng
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/nidan-ng
+# Facoltativo: l'agente legge comunque /opt/nidan-ng/agent/.env tramite config.py.
+EnvironmentFile=-/opt/nidan-ng/agent/.env
+ExecStart=/opt/nidan-ng/agent/venv/bin/python -m agent.main
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=30
+# Molte connessioni concorrenti durante le scansioni.
+LimitNOFILE=65536
+
+# Hardening (lo scanner usa socket TCP/UDP normali, nessun privilegio speciale).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
