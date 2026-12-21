@@ -5,6 +5,18 @@ All notable changes to **Nidan-ng** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.2] - 2026-12-21
+
+- Dashboard Operational Summary improvements with ACK policy metrics and site/network filtering.
+- Hierarchical interactive Network Map with Cytoscape.js, endpoint clusters and overlays.
+- SNMP capability for distributed agents, topology ingestion and encrypted SNMP profiles.
+- Notification channel criticality/severity filters, overrides and delivery mode.
+- Network events ACK workflow with policy-driven `requires_ack`.
+- Executive Reports: aggregated KPI/risk snapshots, on-demand and scheduled generation, HTML/PDF/JSON/CSV export, notification delivery and `reports` ACL feature.
+- Users, Groups & ACL modal-based editing and admin-only JSON database backup/restore.
+- Explicit `Unauthorized` handling for ACL-denied pages and navigation.
+- README documentation added.
+
 ## [0.0.1] - 2026-12-16
 
 Prima release pubblica di Nidan-ng.
@@ -35,4 +47,5 @@ Prima release pubblica di Nidan-ng.
 - Password hashate con Argon2; token agente salvati solo come hash; JWT firmato; firma HMAC opzionale per i webhook.
 - Nessuna credenziale o file `.env` versionato; virtualenv e dipendenze escluse dal repository tramite `.gitignore`.
 
+[0.0.2]: https://www.zerozone.it
 [0.0.1]: https://www.zerozone.it

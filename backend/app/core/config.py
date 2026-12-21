@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     APP_NAME: str = "Nidan-ng"
-    APP_VERSION: str = "0.0.1"
+    APP_VERSION: str = "0.0.2"
     APP_AUTHOR: str = 'Michele "o-zone@zerozone.it" Pinassi'
     APP_WEBSITE: str = "https://www.zerozone.it"
     APP_LICENSE: str = "GNU General Public License v3.0 (GPL-3.0)"
@@ -28,6 +28,9 @@ class Settings(BaseSettings):
 
     # Chiave Fernet opzionale per credenziali SNMP; fallback derivato da JWT_SECRET_KEY
     SNMP_ENCRYPTION_KEY: str = ""
+
+    # Directory output artefatti Report Esecutivi (vuoto = backend/reports_output)
+    REPORT_OUTPUT_DIR: str = ""
 
     # LDAP / Active Directory
     LDAP_SERVER_URI: str = ""

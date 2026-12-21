@@ -18,6 +18,7 @@ from app.models.models import Host, HostMonitor
 from app.monitoring.checks import run_monitor_check
 from app.monitoring.processor import process_monitor_result
 from app.scanner.job_timeout import expire_stale_scan_jobs
+from app.reports.service import process_due_report_schedules, process_queued_reports
 from app.scanner.scheduler_worker import _ensure_initial_next_runs, _fetch_due_schedules, run_schedule_once
 
 logger = logging.getLogger("nidan.engine")
@@ -138,3 +139,26 @@ async def scan_schedules_loop(stop_event: asyncio.Event, poll_seconds: int = 15)
             await asyncio.wait_for(stop_event.wait(), timeout=max(1, poll_seconds))
         except TimeoutError:
             continue
+
+def _run_report_schedules_tick_blocking() -> None:
+    db: Session = SessionLocal()
+    try:
+        process_due_report_schedules(db)
+        process_queued_reports(db, limit=3)
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Errore nel loop Report Esecutivi: %s", exc)
+    finally:
+        db.close()
+
+
+async def report_schedules_loop(stop_event: asyncio.Event, poll_seconds: int = 60) -> None:
+    logger.info("Motore backend: avvio loop Report Esecutivi ogni %s secondi.", poll_seconds)
+
+    while not stop_event.is_set():
+        await asyncio.to_thread(_run_report_schedules_tick_blocking)
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=max(1, poll_seconds))
+        except TimeoutError:
+            continue
+

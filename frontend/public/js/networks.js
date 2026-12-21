@@ -1,4 +1,42 @@
 (function () {
+  document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+    form.addEventListener('submit', function (event) {
+      const message = form.getAttribute('data-confirm') || '';
+      if (message && !window.confirm(message)) {
+        event.preventDefault();
+      }
+    });
+  });
+
+  const editForm = document.getElementById('editNetworkForm');
+  function setEditField(name, value) {
+    if (!editForm) return;
+    const field = editForm.querySelector('[name="' + name + '"]');
+    if (!field) return;
+    if (field.type === 'checkbox') {
+      field.checked = value === true || String(value) === '1';
+    } else {
+      field.value = value === null || value === undefined ? '' : String(value);
+      if (field.tagName === 'SELECT' && field.selectedIndex < 0) {
+        field.value = '';
+      }
+    }
+  }
+
+  document.querySelectorAll('[data-edit-network]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      if (!editForm) return;
+      setEditField('network_id', button.getAttribute('data-network-id') || '');
+      setEditField('name', button.getAttribute('data-network-name') || '');
+      setEditField('cidr', button.getAttribute('data-network-cidr') || '');
+      setEditField('description', button.getAttribute('data-network-description') || '');
+      setEditField('site_id', button.getAttribute('data-network-site') || '');
+      setEditField('vlan_id', button.getAttribute('data-network-vlan') || '');
+      setEditField('default_criticality', button.getAttribute('data-network-criticality') || 'normal');
+      setEditField('is_active', button.getAttribute('data-network-active') === '1');
+    });
+  });
+
   const dialog = document.getElementById('modal-scan-detail');
   if (!dialog) return;
 

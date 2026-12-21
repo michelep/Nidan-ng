@@ -1,0 +1,25 @@
+frontend/
+├── public/
+│   ├── index.php
+│   ├── login.php
+│   ├── logout.php
+│   └── assets/
+│       └── style.css
+└── src/
+    ├── Config.php
+    ├── Auth/
+    │   └── SessionAuth.php
+    ├── ApiClient/
+    │   └── NidanApiClient.php
+    └── Views/
+        ├── layout_top.php
+        ├── layout_bottom.php
+        ├── dashboard.php
+        ├── networks.php
+        ├── schedules.php
+        ├── hosts.php
+        ├── host_detail.php
+        ├── contacts_groups.php
+        ├── vulnerabilities.php
+        ├── changes.php
+        └── intel.php

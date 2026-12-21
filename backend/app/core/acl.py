@@ -19,6 +19,7 @@ ADMIN_GROUP_NAME = "Admins"
 ACL_FEATURES: dict[str, str] = {
     "dashboard": "Dashboard",
     "network_map": "Network Map",
+    "reports": "Report Esecutivi",
     "networks": "Reti monitorate",
     "schedules": "Pianificazioni Scansioni",
     "agents": "Agenti Distribuiti",

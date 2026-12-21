@@ -1,0 +1,20 @@
+[Unit]
+Description=Nidan-ng Backend API (FastAPI / Uvicorn)
+After=network.target mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=simple
+User=nidan
+Group=nidan
+WorkingDirectory=/opt/nidan-ng/backend
+EnvironmentFile=/etc/nidan/backend.env
+ExecStart=/opt/nidan-ng/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+

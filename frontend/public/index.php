@@ -55,6 +55,8 @@ $myAcl = (!empty($aclMeRes['ok']) && is_array($aclMeRes['data'])) ? $aclMeRes['d
 $allowedPages = [
     'dashboard'       => __DIR__ . '/../src/Views/dashboard.php',
     'network_map'     => __DIR__ . '/../src/Views/network_map.php',
+    'backup'          => __DIR__ . '/../src/Views/backup.php',
+    'reports'         => __DIR__ . '/../src/Views/reports.php',
     'events'          => __DIR__ . '/../src/Views/events.php',
     'networks'        => __DIR__ . '/../src/Views/networks.php',
     'schedules'       => __DIR__ . '/../src/Views/schedules.php',
@@ -81,6 +83,7 @@ $page = array_key_exists($requestedPage, $allowedPages) ? $requestedPage : 'dash
 $pageAclRequirements = [
     'dashboard'      => 'dashboard',
     'events'         => 'dashboard',
+    'reports'        => 'reports',
     'network_map'    => 'network_map',
     'networks'       => 'networks',
     'schedules'      => 'schedules',
@@ -109,6 +112,9 @@ if (isset($pageAclRequirements[$page])) {
     if (!$canReadPage) {
         $unauthorizedPage = true;
     }
+}
+if ($page === 'backup' && empty($myAcl['is_admin'])) {
+    $unauthorizedPage = true;
 }
 
 if ($unauthorizedPage) {

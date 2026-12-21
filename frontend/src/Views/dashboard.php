@@ -95,6 +95,21 @@ usort($topServices, static function (array $a, array $b): int {
 });
 $topServicesTotal = array_sum(array_map(static fn(array $svc): int => (int)($svc['port_count'] ?? 0), $topServices));
 
+$dashboardPerms = (isset($myAcl['permissions']) && is_array($myAcl['permissions'])) ? $myAcl['permissions'] : [];
+$canReadReports = !empty($myAcl['is_admin'])
+    || !empty($dashboardPerms['reports']['read'])
+    || !empty($dashboardPerms['reports']['write']);
+$reportScopeValue = $networkId !== null
+    ? 'network:' . $networkId
+    : ($siteId !== null ? 'site:' . $siteId : '');
+$reportExportParams = array_filter([
+    'page' => 'reports',
+    'new' => '1',
+    'scope' => $reportScopeValue,
+    'range' => $range,
+], static fn($value): bool => $value !== '' && $value !== null);
+$reportExportUrl = '?' . http_build_query($reportExportParams);
+
 $criticalParams = [];
 if ($siteId !== null) {
     $criticalParams['site_id'] = $siteId;
@@ -297,6 +312,11 @@ $scorePct = max(0.0, min(100.0, $riskScore * 10.0));
           </a>
         <?php endforeach; ?>
       </div>
+      <?php if ($canReadReports): ?>
+        <a class="btn btn-sm" href="<?= $e($reportExportUrl) ?>">
+          <i class="fa-solid fa-file-export" aria-hidden="true"></i> Esporta Report Esecutivo
+        </a>
+      <?php endif; ?>
       <button type="button" class="btn btn-sm ops-refresh" data-dashboard-refresh>
         <i class="fa-solid fa-rotate" aria-hidden="true"></i> Aggiorna dati
       </button>

@@ -18,6 +18,9 @@ declare(strict_types=1);
 $perms = (isset($myAcl['permissions']) && is_array($myAcl['permissions'])) ? $myAcl['permissions'] : [];
 $canWriteNetworks = !empty($perms['networks']['write']) || !empty($myAcl['is_admin']);
 $activeModal = null;
+$editNetwork = null;
+$t = static fn(string $text, array $params = []): string => \Nidan\I18n\LangTools::t($text, $params);
+$esc = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $netAction = (string)($_POST['network_action'] ?? '');
@@ -45,6 +48,69 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $flashError = 'Errore creazione rete: ' . (string)($res['error'] ?? 'errore sconosciuto');
                 $activeModal = 'modal-new-network';
+            }
+        }
+    } elseif ($netAction === 'update_network') {
+        $networkId = (int)($_POST['network_id'] ?? 0);
+        $name = trim((string)($_POST['name'] ?? ''));
+        $cidr = trim((string)($_POST['cidr'] ?? ''));
+        $description = trim((string)($_POST['description'] ?? ''));
+        $isActive = isset($_POST['is_active']);
+        $siteRaw = trim((string)($_POST['site_id'] ?? ''));
+        $siteId = $siteRaw !== '' && ctype_digit($siteRaw) && (int)$siteRaw > 0 ? (int)$siteRaw : null;
+        $vlanRaw = trim((string)($_POST['vlan_id'] ?? ''));
+        $vlanId = $vlanRaw !== '' && ctype_digit($vlanRaw) && (int)$vlanRaw >= 1 && (int)$vlanRaw <= 4094
+            ? (int)$vlanRaw
+            : null;
+        $criticality = (string)($_POST['default_criticality'] ?? 'normal');
+        if (!in_array($criticality, ['critical', 'important', 'relevant', 'normal', 'negligible'], true)) {
+            $criticality = 'normal';
+        }
+        $editNetwork = [
+            'id' => $networkId,
+            'name' => $name,
+            'cidr' => $cidr,
+            'description' => $description,
+            'site_id' => $siteId,
+            'vlan_id' => $vlanId,
+            'default_criticality' => $criticality,
+            'is_active' => $isActive,
+        ];
+        if ($networkId <= 0 || $name === '' || $cidr === '') {
+            $flashError = $t('Nome e CIDR della rete sono obbligatori.');
+            $activeModal = 'modal-edit-network';
+        } else {
+            $res = $api->request('PATCH', "networks/{$networkId}", [
+                'name' => $name,
+                'cidr' => $cidr,
+                'description' => $description !== '' ? $description : null,
+                'is_active' => $isActive,
+                'site_id' => $siteId,
+                'vlan_id' => $vlanId,
+                'default_criticality' => $criticality,
+            ]);
+            if (!empty($res['ok'])) {
+                $flashSuccess = $t("Rete '{name}' aggiornata.", ['name' => $name]);
+            } else {
+                $flashError = $t('Errore aggiornamento rete: {error}', [
+                    'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+                ]);
+                $activeModal = 'modal-edit-network';
+            }
+        }
+    } elseif ($netAction === 'delete_network') {
+        $networkId = (int)($_POST['network_id'] ?? 0);
+        if ($networkId <= 0) {
+            $flashError = $t('ID rete non valido.');
+        } else {
+            $res = $api->request('DELETE', "networks/{$networkId}");
+            if (!empty($res['ok'])) {
+                $deletedName = (string)($res['data']['name'] ?? ($_POST['network_name'] ?? ''));
+                $flashSuccess = $t("Rete '{name}' eliminata.", ['name' => $deletedName]);
+            } else {
+                $flashError = $t('Errore eliminazione rete: {error}', [
+                    'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+                ]);
             }
         }
     } elseif ($netAction === 'run_scan') {
@@ -87,11 +153,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $networksRes = $api->request('GET', 'networks');
 $networks = (!empty($networksRes['ok']) && is_array($networksRes['data'])) ? $networksRes['data'] : [];
 
+$sitesRes = $api->request('GET', 'sites');
+$sites = (!empty($sitesRes['ok']) && is_array($sitesRes['data'])) ? $sitesRes['data'] : [];
+
 $agentsRes = $api->request('GET', 'agents');
 $agents = (!empty($agentsRes['ok']) && is_array($agentsRes['data'])) ? $agentsRes['data'] : [];
 
 $scansRes = $api->request('GET', 'scans?limit=50');
 $scans = (!empty($scansRes['ok']) && is_array($scansRes['data'])) ? $scansRes['data'] : [];
+
+$criticalityOptions = [
+    'critical' => 'Critico',
+    'important' => 'Importante',
+    'relevant' => 'Rilevante',
+    'normal' => 'Normale',
+    'negligible' => 'Trascurabile',
+];
+
+$editId = (int)($editNetwork['id'] ?? 0);
+$editName = (string)($editNetwork['name'] ?? '');
+$editCidr = (string)($editNetwork['cidr'] ?? '');
+$editDescription = (string)($editNetwork['description'] ?? '');
+$editSiteId = isset($editNetwork['site_id']) ? (int)$editNetwork['site_id'] : 0;
+$editVlanId = isset($editNetwork['vlan_id']) ? (int)$editNetwork['vlan_id'] : 0;
+$editCriticality = (string)($editNetwork['default_criticality'] ?? 'normal');
+$editActive = $editNetwork === null ? true : !empty($editNetwork['is_active']);
 
 $formatNextScan = function (?string $raw): array {
     if ($raw === null || trim($raw) === '') {
@@ -234,6 +320,59 @@ $formatNextScan = function (?string $raw): array {
     </div>
   </form>
 </dialog>
+
+<dialog id="modal-edit-network" class="modal" aria-labelledby="modal-edit-network-title">
+  <div class="modal-header">
+    <h3 id="modal-edit-network-title"><?= $esc($t('Modifica Segmento di Rete')) ?></h3>
+    <button type="button" class="modal-close" data-close-modal aria-label="<?= $esc($t('Chiudi')) ?>">×</button>
+  </div>
+  <form method="post" class="modal-body" id="editNetworkForm">
+    <input type="hidden" name="network_action" value="update_network">
+    <input type="hidden" name="network_id" value="<?= $editId ?>">
+    <div class="grid-2">
+      <label><?= $esc($t('Nome Rete')) ?>
+        <input type="text" name="name" required maxlength="150" value="<?= $esc($editName) ?>" placeholder="es. DMZ-Produzione">
+      </label>
+      <label>CIDR
+        <input type="text" name="cidr" required maxlength="64" value="<?= $esc($editCidr) ?>" placeholder="es. 10.10.20.0/24">
+      </label>
+      <label><?= $esc($t('Descrizione')) ?>
+        <input type="text" name="description" value="<?= $esc($editDescription) ?>" placeholder="Note sul segmento">
+      </label>
+      <label><?= $esc($t('Sito')) ?>
+        <select name="site_id">
+          <option value=""><?= $esc($t('— Nessun sito —')) ?></option>
+          <?php foreach ($sites as $site): ?>
+            <?php $siteOptionId = (int)($site['id'] ?? 0); ?>
+            <option value="<?= $siteOptionId ?>" <?= $editSiteId === $siteOptionId ? 'selected' : '' ?>>
+              <?= $esc((string)($site['name'] ?? '')) ?>
+            </option>
+          <?php endforeach; ?>
+        </select>
+      </label>
+      <label>VLAN ID
+        <input type="number" name="vlan_id" min="1" max="4094" value="<?= $editVlanId > 0 ? $editVlanId : '' ?>">
+      </label>
+      <label><?= $esc($t('Criticità predefinita')) ?>
+        <select name="default_criticality">
+          <?php foreach ($criticalityOptions as $critValue => $critLabel): ?>
+            <option value="<?= $esc($critValue) ?>" <?= $editCriticality === $critValue ? 'selected' : '' ?>>
+              <?= $esc($t($critLabel)) ?>
+            </option>
+          <?php endforeach; ?>
+        </select>
+      </label>
+      <label class="checkbox-inline form-submit-end">
+        <input type="checkbox" name="is_active" value="1" class="checkbox-auto" <?= $editActive ? 'checked' : '' ?>>
+        <span><?= $esc($t('Attiva')) ?></span>
+      </label>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" data-close-modal><?= $esc($t('Annulla')) ?></button>
+      <button type="submit" class="btn btn-primary"><?= $esc($t('Salva Modifiche')) ?></button>
+    </div>
+  </form>
+</dialog>
 <?php endif; ?>
 
 <div class="card">
@@ -248,17 +387,19 @@ $formatNextScan = function (?string $raw): array {
         <th>Prossima scansione</th>
         <th>Creata il</th>
         <th>Descrizione</th>
+        <?php if ($canWriteNetworks): ?><th>Azioni</th><?php endif; ?>
       </tr>
     </thead>
     <tbody>
       <?php foreach ($networks as $net): ?>
         <?php
+          $nid = (int)($net['id'] ?? 0);
           $createdRaw = (string)($net['created_at'] ?? '');
           $createdDisplay = $createdRaw !== '' ? str_replace('T', ' ', substr($createdRaw, 0, 19)) : '-';
           $nextScan = $formatNextScan(isset($net['next_scan_at']) ? (string)$net['next_scan_at'] : null);
         ?>
         <tr>
-          <td><code>#<?= (int)($net['id'] ?? 0) ?></code></td>
+          <td><code>#<?= $nid ?></code></td>
           <td><strong><?= htmlspecialchars((string)($net['name'] ?? ''), ENT_QUOTES, 'UTF-8') ?></strong></td>
           <td><code><?= htmlspecialchars((string)($net['cidr'] ?? ''), ENT_QUOTES, 'UTF-8') ?></code></td>
           <td>
@@ -275,10 +416,40 @@ $formatNextScan = function (?string $raw): array {
           </td>
           <td class="muted"><?= htmlspecialchars($createdDisplay, ENT_QUOTES, 'UTF-8') ?></td>
           <td class="muted"><?= htmlspecialchars((string)($net['description'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></td>
+          <?php if ($canWriteNetworks): ?>
+            <td>
+              <div class="action-group">
+                <button type="button" class="btn btn-sm"
+                        data-open-modal="modal-edit-network"
+                        data-edit-network
+                        data-network-id="<?= $nid ?>"
+                        data-network-name="<?= $esc((string)($net['name'] ?? '')) ?>"
+                        data-network-cidr="<?= $esc((string)($net['cidr'] ?? '')) ?>"
+                        data-network-description="<?= $esc((string)($net['description'] ?? '')) ?>"
+                        data-network-site="<?= isset($net['site_id']) && $net['site_id'] !== null ? (int)$net['site_id'] : '' ?>"
+                        data-network-vlan="<?= isset($net['vlan_id']) && $net['vlan_id'] !== null ? (int)$net['vlan_id'] : '' ?>"
+                        data-network-criticality="<?= $esc((string)($net['default_criticality'] ?? 'normal')) ?>"
+                        data-network-active="<?= !empty($net['is_active']) ? '1' : '0' ?>"
+                        title="<?= $esc($t('Modifica')) ?>" aria-label="<?= $esc($t('Modifica')) ?>">
+                  <i class="fa-solid fa-pen" aria-hidden="true"></i>
+                </button>
+                <form method="post" class="inline-form"
+                      data-confirm="<?= $esc($t("Eliminare la rete '{name}'?", ['name' => (string)($net['name'] ?? '')])) ?>">
+                  <input type="hidden" name="network_action" value="delete_network">
+                  <input type="hidden" name="network_id" value="<?= $nid ?>">
+                  <input type="hidden" name="network_name" value="<?= $esc((string)($net['name'] ?? '')) ?>">
+                  <button type="submit" class="btn btn-sm btn-danger"
+                          title="<?= $esc($t('Elimina')) ?>" aria-label="<?= $esc($t('Elimina')) ?>">
+                    <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                  </button>
+                </form>
+              </div>
+            </td>
+          <?php endif; ?>
         </tr>
       <?php endforeach; ?>
       <?php if (!$networks): ?>
-        <tr><td colspan="7" class="muted">Nessuna rete configurata.</td></tr>
+        <tr><td colspan="<?= $canWriteNetworks ? 8 : 7 ?>" class="muted">Nessuna rete configurata.</td></tr>
       <?php endif; ?>
     </tbody>
   </table>

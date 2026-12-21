@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import case, delete, func, or_, select, text
+from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.acl import require_acl
@@ -83,6 +83,7 @@ from app.models.models import (
 )
 from app.notifications.sender import send_notification
 from app.scanner.job_timeout import expire_stale_scan_jobs
+from app.scanner.scheduler_worker import compute_next_run as compute_scan_next_run
 from app.schemas.schemas import TechnologyTrackUpdate
 
 router = APIRouter(prefix="/api/v1", tags=["nidan"])
@@ -131,6 +132,18 @@ class NetworkCreateIn(BaseModel):
     vlan_id: int | None = Field(default=None, ge=1, le=4094)
     default_criticality: str = Field(
         default="normal", pattern="^(critical|important|relevant|normal|negligible)$"
+    )
+
+
+class NetworkUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    cidr: str | None = Field(default=None, min_length=3, max_length=64)
+    description: str | None = None
+    is_active: bool | None = None
+    site_id: int | None = None
+    vlan_id: int | None = Field(default=None, ge=1, le=4094)
+    default_criticality: str | None = Field(
+        default=None, pattern="^(critical|important|relevant|normal|negligible)$"
     )
 
 
@@ -186,6 +199,21 @@ class ScheduleCreateIn(BaseModel):
     interval_minutes: int | None = Field(default=60, ge=1, le=10080)
     cron_expr: str | None = Field(default=None, max_length=100)
     is_enabled: bool = True
+
+
+class ScheduleUpdateIn(BaseModel):
+    network_id: int | None = None
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    scan_type: str | None = Field(default=None, pattern="^(tcp|udp|both)$")
+    scan_mode: str | None = Field(default=None, pattern="^(quick|standard|deep|banner_only)$")
+    tcp_ports_spec: str | None = Field(default=None, max_length=512)
+    udp_ports_spec: str | None = Field(default=None, max_length=512)
+    timeout_seconds: float | None = Field(default=None, ge=0.1, le=30.0)
+    concurrency: int | None = Field(default=None, ge=1, le=500)
+    schedule_type: str | None = Field(default=None, pattern="^(manual|interval|cron)$")
+    interval_minutes: int | None = Field(default=None, ge=1, le=10080)
+    cron_expr: str | None = Field(default=None, max_length=100)
+    is_enabled: bool | None = None
 
 
 class ScanCreateIn(BaseModel):
@@ -901,6 +929,44 @@ def list_events_paged(
     }
 
 
+@router.post("/events/ack-all")
+def acknowledge_all_events(
+    request: Request,
+    current_user: User = Depends(require_acl("dashboard", "write")),
+    db: Session = Depends(get_db),
+):
+    event_ids = db.scalars(
+        select(NetworkChangeEvent.id).where(
+            NetworkChangeEvent.acknowledged.is_(False),
+            NetworkChangeEvent.requires_ack.is_(True),
+        )
+    ).all()
+    count = len(event_ids)
+    if count == 0:
+        return {"acknowledged": 0, "count": 0}
+    now = datetime.now(timezone.utc)
+    db.execute(
+        update(NetworkChangeEvent)
+        .where(NetworkChangeEvent.id.in_(event_ids))
+        .values(
+            acknowledged=True,
+            acknowledged_by=current_user.id,
+            acknowledged_at=now,
+        )
+    )
+    log_action(
+        db,
+        user=current_user,
+        action="event.ack_all",
+        description=f"Segnati come gestiti {count} eventi in attesa di ACK",
+        entity_type="network_event",
+        metadata={"count": count},
+        request=request,
+    )
+    db.commit()
+    return {"acknowledged": count, "count": count}
+
+
 @router.post("/events/{event_id}/ack")
 def acknowledge_event(
     event_id: int,
@@ -1025,6 +1091,112 @@ def create_network(
     }
 
 
+@router.patch("/networks/{network_id}")
+def update_network(
+    network_id: int,
+    payload: NetworkUpdateIn,
+    request: Request,
+    current_user: User = Depends(require_acl("networks", "write")),
+    db: Session = Depends(get_db),
+):
+    net = db.get(ScanNetwork, network_id)
+    if net is None:
+        raise HTTPException(status_code=404, detail="Rete di scansione non trovata")
+
+    fields_set = payload.model_fields_set
+    if "name" in fields_set and payload.name is not None:
+        clean_name = payload.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Nome rete non valido")
+        duplicate = db.scalar(
+            select(ScanNetwork).where(
+                ScanNetwork.name == clean_name,
+                ScanNetwork.id != network_id,
+            )
+        )
+        if duplicate:
+            raise HTTPException(status_code=409, detail="Esiste già una rete con questo nome")
+        net.name = clean_name
+
+    if "cidr" in fields_set and payload.cidr is not None:
+        clean_cidr = payload.cidr.strip()
+        if not clean_cidr:
+            raise HTTPException(status_code=400, detail="CIDR rete non valido")
+        net.cidr = clean_cidr
+
+    if "description" in fields_set:
+        clean_description = payload.description.strip() if payload.description else ""
+        net.description = clean_description if clean_description else None
+
+    if "is_active" in fields_set and payload.is_active is not None:
+        net.is_active = payload.is_active
+
+    if "site_id" in fields_set:
+        if payload.site_id is None:
+            net.site_id = None
+        else:
+            if db.get(Site, payload.site_id) is None:
+                raise HTTPException(status_code=404, detail="Sito non trovato")
+            net.site_id = payload.site_id
+
+    if "vlan_id" in fields_set:
+        net.vlan_id = payload.vlan_id
+
+    if "default_criticality" in fields_set and payload.default_criticality is not None:
+        net.default_criticality = payload.default_criticality
+
+    log_action(
+        db,
+        user=current_user,
+        action="network.update",
+        description=f"Aggiornata rete '{net.name}' ({net.cidr})",
+        entity_type="network",
+        entity_id=net.id,
+        metadata={"cidr": net.cidr, "site_id": net.site_id, "is_active": bool(net.is_active)},
+        request=request,
+    )
+    db.commit()
+    db.refresh(net)
+    return {
+        "id": net.id,
+        "name": net.name,
+        "site_id": net.site_id,
+        "vlan_id": net.vlan_id,
+        "default_criticality": net.default_criticality,
+        "cidr": net.cidr,
+        "description": net.description,
+        "is_active": bool(net.is_active),
+    }
+
+
+@router.delete("/networks/{network_id}")
+def delete_network(
+    network_id: int,
+    request: Request,
+    current_user: User = Depends(require_acl("networks", "write")),
+    db: Session = Depends(get_db),
+):
+    net = db.get(ScanNetwork, network_id)
+    if net is None:
+        raise HTTPException(status_code=404, detail="Rete di scansione non trovata")
+
+    name = net.name
+    cidr = net.cidr
+    db.delete(net)
+    log_action(
+        db,
+        user=current_user,
+        action="network.delete",
+        description=f"Rimossa rete '{name}' ({cidr})",
+        entity_type="network",
+        entity_id=network_id,
+        metadata={"cidr": cidr},
+        request=request,
+    )
+    db.commit()
+    return {"deleted": True, "id": network_id, "name": name, "cidr": cidr}
+
+
 # ============================================================================
 # Pianificazioni Scansioni
 # ============================================================================
@@ -1097,6 +1269,136 @@ def create_schedule(
     db.commit()
     db.refresh(sched)
     return {"id": sched.id, "name": sched.name, "network_id": sched.network_id}
+
+
+def _serialize_scan_schedule(schedule: ScanSchedule) -> dict[str, Any]:
+    return {
+        "id": schedule.id,
+        "network_id": schedule.network_id,
+        "name": schedule.name,
+        "scan_type": schedule.scan_type,
+        "scan_mode": schedule.scan_mode,
+        "tcp_ports_spec": schedule.tcp_ports_spec,
+        "udp_ports_spec": schedule.udp_ports_spec,
+        "timeout_seconds": float(schedule.timeout_seconds) if schedule.timeout_seconds is not None else None,
+        "concurrency": schedule.concurrency,
+        "schedule_type": schedule.schedule_type,
+        "interval_minutes": schedule.interval_minutes,
+        "cron_expr": schedule.cron_expr,
+        "is_enabled": bool(schedule.is_enabled),
+        "last_run_at": schedule.last_run_at,
+        "next_run_at": schedule.next_run_at,
+    }
+
+
+@router.patch("/schedules/{schedule_id}")
+def update_schedule(
+    schedule_id: int,
+    payload: ScheduleUpdateIn,
+    request: Request,
+    current_user: User = Depends(require_acl("schedules", "write")),
+    db: Session = Depends(get_db),
+):
+    sched = db.get(ScanSchedule, schedule_id)
+    if sched is None:
+        raise HTTPException(status_code=404, detail="Pianificazione non trovata")
+
+    fields_set = payload.model_fields_set
+
+    if "network_id" in fields_set and payload.network_id is not None:
+        net = db.get(ScanNetwork, payload.network_id)
+        if net is None:
+            raise HTTPException(status_code=404, detail="Rete di scansione non trovata")
+        sched.network_id = payload.network_id
+
+    if "name" in fields_set and payload.name is not None:
+        clean_name = payload.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Nome pianificazione non valido")
+        sched.name = clean_name
+
+    if "scan_type" in fields_set and payload.scan_type is not None:
+        sched.scan_type = payload.scan_type
+    if "scan_mode" in fields_set and payload.scan_mode is not None:
+        sched.scan_mode = payload.scan_mode
+    if "tcp_ports_spec" in fields_set and payload.tcp_ports_spec is not None:
+        sched.tcp_ports_spec = payload.tcp_ports_spec.strip()
+    if "udp_ports_spec" in fields_set and payload.udp_ports_spec is not None:
+        sched.udp_ports_spec = payload.udp_ports_spec.strip()
+    if "timeout_seconds" in fields_set and payload.timeout_seconds is not None:
+        sched.timeout_seconds = payload.timeout_seconds
+    if "concurrency" in fields_set and payload.concurrency is not None:
+        sched.concurrency = payload.concurrency
+    if "schedule_type" in fields_set and payload.schedule_type is not None:
+        sched.schedule_type = payload.schedule_type
+    if "interval_minutes" in fields_set:
+        sched.interval_minutes = payload.interval_minutes
+    if "cron_expr" in fields_set:
+        clean_cron = payload.cron_expr.strip() if payload.cron_expr else ""
+        sched.cron_expr = clean_cron if clean_cron else None
+    if "is_enabled" in fields_set and payload.is_enabled is not None:
+        sched.is_enabled = payload.is_enabled
+
+    timing_changed = any(
+        key in fields_set
+        for key in ("schedule_type", "interval_minutes", "cron_expr", "is_enabled")
+    )
+    if not sched.is_enabled:
+        sched.next_run_at = None
+    elif timing_changed or sched.next_run_at is None:
+        sched.next_run_at = compute_scan_next_run(
+            {
+                "id": sched.id,
+                "schedule_type": sched.schedule_type,
+                "interval_minutes": sched.interval_minutes,
+                "cron_expr": sched.cron_expr,
+            },
+            datetime.now(timezone.utc),
+        )
+
+    log_action(
+        db,
+        user=current_user,
+        action="schedule.update",
+        description=f"Aggiornata pianificazione '{sched.name}'",
+        entity_type="schedule",
+        entity_id=sched.id,
+        metadata={
+            "network_id": sched.network_id,
+            "is_enabled": bool(sched.is_enabled),
+            "fields": sorted(fields_set),
+        },
+        request=request,
+    )
+    db.commit()
+    db.refresh(sched)
+    return _serialize_scan_schedule(sched)
+
+
+@router.delete("/schedules/{schedule_id}")
+def delete_schedule(
+    schedule_id: int,
+    request: Request,
+    current_user: User = Depends(require_acl("schedules", "write")),
+    db: Session = Depends(get_db),
+):
+    sched = db.get(ScanSchedule, schedule_id)
+    if sched is None:
+        raise HTTPException(status_code=404, detail="Pianificazione non trovata")
+
+    name = sched.name
+    db.delete(sched)
+    log_action(
+        db,
+        user=current_user,
+        action="schedule.delete",
+        description=f"Rimossa pianificazione '{name}' (#{schedule_id})",
+        entity_type="schedule",
+        entity_id=schedule_id,
+        request=request,
+    )
+    db.commit()
+    return {"deleted": True, "id": schedule_id, "name": name}
 
 
 @router.post("/schedules/{schedule_id}/run-now", status_code=202)

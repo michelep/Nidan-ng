@@ -760,3 +760,60 @@ class HostNucleiScan(Base):
     info_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     findings_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+
+class ReportSchedule(Base):
+    __tablename__ = "report_schedules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    scope_type: Mapped[str] = mapped_column(
+        Enum("global", "site", "network"), default="global", nullable=False
+    )
+    scope_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    time_range: Mapped[str] = mapped_column(String(16), default="24h", nullable=False)
+    format: Mapped[str] = mapped_column(
+        Enum("html", "pdf", "json", "csv"), default="pdf", nullable=False
+    )
+    language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
+    cadence: Mapped[str] = mapped_column(
+        Enum("manual", "weekly", "monthly", "cron"), default="manual", nullable=False
+    )
+    cron_expr: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    channel_id: Mapped[int | None] = mapped_column(
+        ForeignKey("notification_channels.id", ondelete="SET NULL"), nullable=True
+    )
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class ExecutiveReport(Base):
+    __tablename__ = "executive_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scope_type: Mapped[str] = mapped_column(
+        Enum("global", "site", "network"), default="global", nullable=False
+    )
+    scope_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    time_range: Mapped[str] = mapped_column(String(16), default="24h", nullable=False)
+    format: Mapped[str] = mapped_column(
+        Enum("html", "pdf", "json", "csv"), default="html", nullable=False
+    )
+    language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum("queued", "running", "completed", "failed"), default="queued", nullable=False
+    )
+    summary_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    file_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("report_schedules.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+

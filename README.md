@@ -4,8 +4,8 @@ Nidan-ng is a self-hosted network monitoring, asset inventory, vulnerability tra
 
 It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** database and a lightweight **Python scan agent** to provide a complete operational view of a network without requiring a heavyweight SIEM stack.
 
-- **Version:** `0.0.1`
-- **Author:** Michele <o-zone@zerozone.it> Pinassi
+- **Version:** `0.0.2`
+- **Author:** Michele "o-zone@zerozero.it" Pinassi
 - **Website:** <https://www.zerozone.it>
 - **License:** GNU General Public License v3.0 (GPL-3.0)
 
@@ -26,6 +26,7 @@ It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** da
 - **Notification channels:** email (SMTP), Telegram and webhook channels with per-channel criticality filters, minimum severity, overrides and delivery-mode settings.
 - **Webhooks:** event subscriptions with optional HMAC-SHA256 signatures.
 - **Change management:** change requests, linked hosts and drift verification.
+- **Executive reports:** aggregated KPI/risk snapshots per global/site/network scope, on-demand or scheduled (manual/weekly/monthly/cron), HTML/PDF/JSON/CSV output with notification delivery and explicit `N/A / Not scanned` when vulnerability data is absent.
 - **ACL and users:** local and LDAP authentication, active users, groups, per-feature read/write ACL rules and explicit `Unauthorized` page handling.
 - **Dark responsive UI:** English/Italian language selector, accessible controls and modals.
 - **Audit log:** user actions, system operations, event/notification dispatches and scan diagnostics.
@@ -110,8 +111,8 @@ mysql -u root -p < backend/sql/schema_nidan.sql
 
 ```bash
 cd backend
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
@@ -144,6 +145,7 @@ Useful backend configuration variables:
 | `LDAP_SERVER_URI`, `LDAP_BASE_DN`, `LDAP_*` | LDAP configuration | disabled |
 | `NVD_API_KEY` | Optional NVD API key | empty |
 | `INTEL_SYNC_INTERVAL_SECONDS` | CVE/CWE/KEV sync interval | `21600` |
+| `REPORT_OUTPUT_DIR` | Directory for generated Executive Report artifacts | `backend/reports_output` |
 
 ### 4. Initialize/upgrade the database
 
@@ -188,7 +190,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 - OpenAPI/Swagger UI: `http://<server>:8000/docs`
 - Health: API responds under `/api/v1/...`
 
-The backend also starts internal background loops for threat-intel sync, scheduled scans, active monitors and scan-job timeout handling. Unless you know what you are doing, run a single backend worker process so background loops are not duplicated.
+The backend also starts internal background loops for threat-intel sync, scheduled scans, active monitors, report schedules/queued reports and scan-job timeout handling. Unless you know what you are doing, run a single backend worker process so background loops are not duplicated.
 
 ### 6. Install and configure the frontend
 
@@ -309,6 +311,7 @@ SNMP is collected separately from the nmap scan window with timeout/retry, concu
    - **Vulnerabilities**, **CVE / CWE / KEV / Tech**, **Change Management**.
    - **Monitoring**, **Notifications**, **Webhook**.
    - **Users, Groups & ACL** — active users, groups, group assignment and per-feature ACL rules.
+   - **Report Esecutivi** — generate/download executive reports and manage report schedules.
    - **Logs** — audit trail.
 
 ## Main UI Pages
@@ -330,6 +333,7 @@ SNMP is collected separately from the nmap scan window with timeout/retry, concu
 | Changes | Change requests and drift verification |
 | Contacts & Groups | Contacts and dynamic user groups |
 | Webhooks | Event webhook subscriptions and delivery state |
+| Executive Reports | On-demand/scheduled executive reports, history, downloads and notification delivery |
 | Users, Groups & ACL | Active users, groups, membership, feature read/write rules |
 | Logs | Action/event/audit log |
 | Preferences | Email, password and UI language |
@@ -338,7 +342,7 @@ SNMP is collected separately from the nmap scan window with timeout/retry, concu
 
 Features are protected with read/write ACL rules per group. Default `Admins` group has full access. Features include:
 
-`dashboard`, `network_map`, `networks`, `schedules`, `agents`, `hosts`, `contacts_groups`, `vulnerabilities`, `changes`, `intel`, `logs`, `webhooks`, `monitoring`, `notifications`, `users`.
+`dashboard`, `network_map`, `networks`, `schedules`, `agents`, `hosts`, `contacts_groups`, `vulnerabilities`, `changes`, `reports`, `intel`, `logs`, `webhooks`, `monitoring`, `notifications`, `users`.
 
 - Sidebar entries are hidden when the user cannot read the corresponding feature.
 - Direct access to a forbidden page returns HTTP `403` with an `Unauthorized` error.

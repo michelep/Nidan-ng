@@ -779,6 +779,57 @@ CREATE TABLE IF NOT EXISTS `host_nuclei_scans` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
+CREATE TABLE IF NOT EXISTS `report_schedules` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `scope_type` enum('global','site','network') NOT NULL DEFAULT 'global',
+  `scope_id` int(11) DEFAULT NULL,
+  `time_range` varchar(16) NOT NULL DEFAULT '24h',
+  `format` enum('html','pdf','json','csv') NOT NULL DEFAULT 'pdf',
+  `language` varchar(8) NOT NULL DEFAULT 'en',
+  `cadence` enum('manual','weekly','monthly','cron') NOT NULL DEFAULT 'manual',
+  `cron_expr` varchar(100) DEFAULT NULL,
+  `channel_id` int(11) DEFAULT NULL,
+  `is_enabled` tinyint(1) NOT NULL DEFAULT 1,
+  `last_run_at` datetime(6) DEFAULT NULL,
+  `next_run_at` datetime(6) DEFAULT NULL,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_report_schedules_due` (`is_enabled`,`next_run_at`),
+  KEY `idx_report_schedules_channel` (`channel_id`),
+  CONSTRAINT `report_schedules_ibfk_channel` FOREIGN KEY (`channel_id`) REFERENCES `notification_channels` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `report_schedules_ibfk_user` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `executive_reports` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `scope_type` enum('global','site','network') NOT NULL DEFAULT 'global',
+  `scope_id` int(11) DEFAULT NULL,
+  `time_range` varchar(16) NOT NULL DEFAULT '24h',
+  `format` enum('html','pdf','json','csv') NOT NULL DEFAULT 'html',
+  `language` varchar(8) NOT NULL DEFAULT 'en',
+  `status` enum('queued','running','completed','failed') NOT NULL DEFAULT 'queued',
+  `summary_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`summary_json`)),
+  `file_path` varchar(512) DEFAULT NULL,
+  `error_message` text DEFAULT NULL,
+  `requested_by` int(11) DEFAULT NULL,
+  `schedule_id` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `started_at` datetime(6) DEFAULT NULL,
+  `finished_at` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_executive_reports_status` (`status`,`created_at`),
+  KEY `idx_executive_reports_scope` (`scope_type`,`scope_id`),
+  KEY `idx_executive_reports_requested_by` (`requested_by`),
+  KEY `idx_executive_reports_schedule` (`schedule_id`),
+  CONSTRAINT `executive_reports_ibfk_user` FOREIGN KEY (`requested_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `executive_reports_ibfk_schedule` FOREIGN KEY (`schedule_id`) REFERENCES `report_schedules` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
   `version` varchar(128) NOT NULL,
   `applied_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
@@ -811,6 +862,7 @@ FROM user_groups g
 CROSS JOIN (
     SELECT 'dashboard' AS feature UNION ALL
     SELECT 'network_map' UNION ALL
+    SELECT 'reports' UNION ALL
     SELECT 'networks' UNION ALL
     SELECT 'schedules' UNION ALL
     SELECT 'agents' UNION ALL

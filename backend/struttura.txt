@@ -1,0 +1,27 @@
+backend/
+├── requirements.txt
+└── app/
+    ├── main.py
+    ├── core/
+    │   ├── config.py
+    │   ├── database.py
+    │   └── security.py
+    ├── models/
+    │   └── models.py
+    ├── schemas/
+    │   └── schemas.py
+    ├── auth/
+    │   ├── local_provider.py
+    │   └── ldap_provider.py
+    ├── scanner/
+    │   ├── tcp_udp_scanner.py
+    │   └── daemon_fingerprinter.py
+    ├── enrichments/
+    │   ├── base.py
+    │   ├── loader.py
+    │   └── plugins/
+    │       ├── cve_version_matcher.py
+    │       └── change_drift_checker.py
+    └── api/
+        ├── router.py
+        └── routes.py

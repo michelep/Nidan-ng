@@ -57,6 +57,9 @@ if ($canReadFeature('intel')) {
 if ($canReadFeature('changes')) {
     $navItems['changes'] = 'Change Management';
 }
+if ($canReadFeature('reports')) {
+    $navItems['reports'] = 'Report Esecutivi';
+}
 if ($canReadFeature('contacts_groups')) {
     $navItems['contacts_groups'] = 'Referenti';
 }
@@ -68,6 +71,12 @@ if ($canReadFeature('notifications')) {
 }
 if ($canReadFeature('users')) {
     $navItems['users_acl'] = 'Utenti, Gruppi & ACL';
+}
+if ($isAdmin) {
+    $navItems['backup'] = 'Import / Export';
+}
+if ($canReadFeature('logs')) {
+    $navItems['logs'] = 'Logs';
 }
 
 $navIcons = [
@@ -83,10 +92,12 @@ $navIcons = [
     'monitoring'      => 'fa-heart-pulse',
     'intel'           => 'fa-database',
     'changes'         => 'fa-code-branch',
+    'reports'         => 'fa-file-pdf',
     'contacts_groups' => 'fa-address-book',
     'webhooks'        => 'fa-plug',
     'notifications'   => 'fa-bell',
     'users_acl'       => 'fa-users-gear',
+    'backup'          => 'fa-database',
     'logs'            => 'fa-file-lines',
     'about'           => 'fa-circle-info',
 ];
@@ -94,9 +105,6 @@ $navIcons = [
 $navBottomItems = [
     'about' => 'Informazioni',
 ];
-if ($canReadFeature('logs')) {
-    $navBottomItems['logs'] = 'Logs';
-}
 
 $pageTitles = $navItems + $navBottomItems;
 $pageTitles['preferences'] = 'Preferenze Utente';

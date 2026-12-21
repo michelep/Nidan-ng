@@ -16,18 +16,33 @@ declare(strict_types=1);
 $perms = (isset($myAcl['permissions']) && is_array($myAcl['permissions'])) ? $myAcl['permissions'] : [];
 $canWriteEvents = !empty($perms['dashboard']['write']) || !empty($myAcl['is_admin']);
 
-if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (string)($_POST['event_action'] ?? '') === 'ack') {
-    $ackEventId = (int)($_POST['event_id'] ?? 0);
-    if (!$canWriteEvents) {
-        $flashError = 'Non hai i permessi per la presa visione degli eventi.';
-    } elseif ($ackEventId <= 0) {
-        $flashError = 'ID evento non valido.';
-    } else {
-        $res = $api->request('POST', "events/{$ackEventId}/ack");
-        if (!empty($res['ok'])) {
-            $flashSuccess = "Evento #{$ackEventId} segnato come gestito.";
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $eventAction = (string)($_POST['event_action'] ?? '');
+    if ($eventAction === 'ack_all') {
+        if (!$canWriteEvents) {
+            $flashError = 'Non hai i permessi per la presa visione degli eventi.';
         } else {
-            $flashError = 'Errore presa visione evento: ' . (string)($res['error'] ?? 'errore sconosciuto');
+            $res = $api->request('POST', 'events/ack-all');
+            if (!empty($res['ok']) && is_array($res['data'])) {
+                $ackCount = (int)($res['data']['count'] ?? $res['data']['acknowledged'] ?? 0);
+                $flashSuccess = "Eventi segnati come gestiti: {$ackCount}.";
+            } else {
+                $flashError = 'Errore presa visione eventi: ' . (string)($res['error'] ?? 'errore sconosciuto');
+            }
+        }
+    } elseif ($eventAction === 'ack') {
+        $ackEventId = (int)($_POST['event_id'] ?? 0);
+        if (!$canWriteEvents) {
+            $flashError = 'Non hai i permessi per la presa visione degli eventi.';
+        } elseif ($ackEventId <= 0) {
+            $flashError = 'ID evento non valido.';
+        } else {
+            $res = $api->request('POST', "events/{$ackEventId}/ack");
+            if (!empty($res['ok'])) {
+                $flashSuccess = "Evento #{$ackEventId} segnato come gestito.";
+            } else {
+                $flashError = 'Errore presa visione evento: ' . (string)($res['error'] ?? 'errore sconosciuto');
+            }
         }
     }
 }
@@ -134,6 +149,14 @@ $sortLink = function (string $column) use ($sort, $dir, $buildUrl): array {
         <a class="btn btn-sm" href="<?= htmlspecialchars($buildUrl(['only_unacknowledged' => '', 'pg' => 1]), ENT_QUOTES, 'UTF-8') ?>">Tutti gli eventi</a>
       <?php endif; ?>
     </form>
+    <?php if ($canWriteEvents): ?>
+      <form method="post" class="inline-form">
+        <input type="hidden" name="event_action" value="ack_all">
+        <button type="submit" class="btn btn-sm">
+          <i class="fa-solid fa-check-double" aria-hidden="true"></i> Presa visione a tutti
+        </button>
+      </form>
+    <?php endif; ?>
   </div>
 
   <table id="eventsTable">
