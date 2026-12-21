@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import Integer, case, cast, func, select
 from sqlalchemy.orm import Session
 
+from app.core.maintenance import actionable_suppression_condition
 from app.core.ack_policy import (
     MASS_ANOMALY_EVENT_TYPES,
     ack_policy_metadata,
@@ -33,6 +34,7 @@ from app.models.models import (
     Site,
     TopologyEdge,
     Vulnerability,
+    scan_agent_networks_table,
 )
 
 REPORT_RANGES: dict[str, int] = {
@@ -122,36 +124,41 @@ def _event_counts(
             stmt = stmt.where(*conditions)
         return int(db.scalar(stmt) or 0)
 
+    suppression = actionable_suppression_condition(db, NetworkChangeEvent)
+    suppression_clause = (
+        [func.coalesce(suppression, False).is_(False)]
+        if suppression is not None and suppression is not True
+        else []
+    )
     total_unacked = count([NetworkChangeEvent.acknowledged.is_(False)])
-    actionable = count(
-        [
-            NetworkChangeEvent.acknowledged.is_(False),
-            NetworkChangeEvent.requires_ack.is_(True),
-        ]
+    actionable = (
+        0
+        if suppression is True
+        else count(
+            [
+                NetworkChangeEvent.acknowledged.is_(False),
+                NetworkChangeEvent.requires_ack.is_(True),
+                *suppression_clause,
+            ]
+        )
     )
-    background = count(
-        [
-            NetworkChangeEvent.acknowledged.is_(False),
-            NetworkChangeEvent.requires_ack.is_(False),
-        ]
-    )
+    background = max(0, total_unacked - actionable)
     unacked_in_range = count(
         [NetworkChangeEvent.acknowledged.is_(False), NetworkChangeEvent.detected_at >= cutoff_naive]
     )
-    actionable_in_range = count(
-        [
-            NetworkChangeEvent.acknowledged.is_(False),
-            NetworkChangeEvent.requires_ack.is_(True),
-            NetworkChangeEvent.detected_at >= cutoff_naive,
-        ]
+    actionable_in_range = (
+        0
+        if suppression is True
+        else count(
+            [
+                NetworkChangeEvent.acknowledged.is_(False),
+                NetworkChangeEvent.requires_ack.is_(True),
+                NetworkChangeEvent.detected_at >= cutoff_naive,
+                *suppression_clause,
+            ]
+        )
     )
-    background_in_range = count(
-        [
-            NetworkChangeEvent.acknowledged.is_(False),
-            NetworkChangeEvent.requires_ack.is_(False),
-            NetworkChangeEvent.detected_at >= cutoff_naive,
-        ]
-    )
+    background_in_range = max(0, unacked_in_range - actionable_in_range)
     events_in_range = count([NetworkChangeEvent.detected_at >= cutoff_naive])
     return {
         "unacknowledged_events": total_unacked,
@@ -217,13 +224,19 @@ def _top_degraded_networks(
         actionable_stmt = actionable_stmt.where(Host.site_id == scope_id)
     elif scope_type == "network" and scope_id is not None:
         actionable_stmt = actionable_stmt.where(Host.network_id == scope_id)
-    actionable_map = {
-        int(network_id): int(count_value or 0)
-        for network_id, count_value in db.execute(
-            actionable_stmt.group_by(Host.network_id)
-        ).all()
-        if network_id is not None
-    }
+    suppression = actionable_suppression_condition(db, NetworkChangeEvent)
+    if suppression is True:
+        actionable_map = {}
+    else:
+        if suppression is not None:
+            actionable_stmt = actionable_stmt.where(func.coalesce(suppression, False).is_(False))
+        actionable_map = {
+            int(network_id): int(count_value or 0)
+            for network_id, count_value in db.execute(
+                actionable_stmt.group_by(Host.network_id)
+            ).all()
+            if network_id is not None
+        }
 
     items: list[dict[str, Any]] = []
     for row in rows:
@@ -369,9 +382,23 @@ def _change_management(
 def _agent_coverage(db: Session, scope_type: str, scope_id: int | None) -> dict[str, Any]:
     conds: list[Any] = []
     if scope_type == "site" and scope_id is not None:
-        conds.append(ScanAgent.network_id.in_(select(ScanNetwork.id).where(ScanNetwork.site_id == scope_id)))
+        conds.append(
+            ScanAgent.id.in_(
+                select(scan_agent_networks_table.c.agent_id).where(
+                    scan_agent_networks_table.c.network_id.in_(
+                        select(ScanNetwork.id).where(ScanNetwork.site_id == scope_id)
+                    )
+                )
+            )
+        )
     elif scope_type == "network" and scope_id is not None:
-        conds.append(ScanAgent.network_id == scope_id)
+        conds.append(
+            ScanAgent.id.in_(
+                select(scan_agent_networks_table.c.agent_id).where(
+                    scan_agent_networks_table.c.network_id == scope_id
+                )
+            )
+        )
     rows = db.execute(
         select(ScanAgent.status, ScanAgent.is_active, func.count(ScanAgent.id))
         .where(*conds)

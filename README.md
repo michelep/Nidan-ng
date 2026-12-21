@@ -4,24 +4,28 @@ Nidan-ng is a self-hosted network monitoring, asset inventory, vulnerability tra
 
 It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** database and a lightweight **Python scan agent** to provide a complete operational view of a network without requiring a heavyweight SIEM stack.
 
-- **Version:** `0.0.2`
+- **Version:** `0.0.3`
 - **Author:** Michele "o-zone@zerozero.it" Pinassi
 - **Website:** <https://www.zerozone.it>
 - **License:** GNU General Public License v3.0 (GPL-3.0)
 
 ## Main Features
 
-- **Network inventory:** hosts, open TCP/UDP ports, port history, detected technologies, tags, notes and assignments.
+- **Network inventory:** hosts, open TCP/UDP ports with explicit `open` / `open|filtered` states, port history, detected technologies, tags, notes and assignments; edit/delete for monitored network segments. Service banners are sanitized (safe text or truncated hex preview for binary/non-UTF-8 payloads) with on-demand expansion and non-blocking fingerprint diagnostics for suspicious/conflicting service mappings.
 - **Distributed scanning:** registered scan agents with one-time tokens, heartbeat, job polling, capability reporting and asynchronous result submission.
+- **Multi-network agents & adaptive net-picker:** agents can be assigned to multiple network segments; the PHP/Vanilla JS picker adapts between `list` (<=25 networks), hierarchical `tree` (sites/VLANs) and paginated `remote` search for large inventories, with overlap warnings and persistent assigned chips.
 - **Scan tools:** support for `nmap`, `whatweb`, `nuclei` and Net-SNMP (`snmpbulkwalk`) when available on the agent host.
-- **Scheduling:** manual, interval and cron-based scan schedules.
-- **Network events:** host discovered/up/down, service discovered/closed/changed, vulnerability discovered and nuclei scan events.
+- **SNMP per-agent options:** optional SNMP profile selection and validated IP/CIDR seed list per agent; local credentials remain on agents and are never exposed by APIs/UI.
+- **Scheduling:** manual, interval and cron-based scan schedules with edit modal, AJAX active/paused toggle, delete, next-run preview, port presets/normalization, UDP/161 SNMP hint and guardrail warnings.
+- **Network events:** host discovered/up/down, service discovered/closed/changed, vulnerability discovered and nuclei scan events, with pagination and ACK workflow.
+- **Maintenance windows (mute rules):** scheduled maintenance scopes (`global`, `host`, `network`, `site`, `change_request`) that suppress external notifications/webhooks and demote `Actionable Unacked` without hiding events, host status or SNMP diagnostics; includes overlap warnings, early termination and badges in dashboard/host/Network Map.
 - **ACK policy:** configurable criticality-based acknowledgement policy with security/high-severity overrides and mass-anomaly detection.
 - **Network Map:** hierarchical Cytoscape.js map with semantic zoom:
   `Sites → Networks/VLANs → Infrastructure topology → Endpoint clusters`.
   Includes heatmap view, filters, search, overlays, blast radius and node/edge detail panels.
 - **Operational Summary dashboard:** actionable unacknowledged events, open ports, vulnerabilities, node distribution, top services, active IPs and needs-attention panel.
-- **Vulnerability management:** NVD CVE/CWE and CISA KEV feed synchronization, technology/version matching, host findings and status workflow.
+- **Vulnerability management:** NVD CVE/CWE and CISA KEV feed synchronization with explicit KEV flag/due date/ransomware metadata, technology/version matching, host findings and status workflow.
+- **Threat intelligence UI:** paginated/filterable CVE feed (text search, severity, KEV-only, technology/CWE filters), sorting by CVSS v3/severity/date, KEV badges, expandable CVE details, tracked-technology management with empty states and host drill-down from `host_technologies`.
 - **Active monitoring:** ping, TCP and HTTP monitors with thresholds, history and actions (webhook or notification channel).
 - **Notification channels:** email (SMTP), Telegram and webhook channels with per-channel criticality filters, minimum severity, overrides and delivery-mode settings.
 - **Webhooks:** event subscriptions with optional HMAC-SHA256 signatures.
@@ -29,7 +33,7 @@ It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** da
 - **Executive reports:** aggregated KPI/risk snapshots per global/site/network scope, on-demand or scheduled (manual/weekly/monthly/cron), HTML/PDF/JSON/CSV output with notification delivery and explicit `N/A / Not scanned` when vulnerability data is absent.
 - **ACL and users:** local and LDAP authentication, active users, groups, per-feature read/write ACL rules and explicit `Unauthorized` page handling.
 - **Dark responsive UI:** English/Italian language selector, accessible controls and modals.
-- **Audit log:** user actions, system operations, event/notification dispatches and scan diagnostics.
+- **Audit log:** paginated action/event/notification/scan log with filters by action, user and entity type.
 
 ## Architecture
 
@@ -292,6 +296,37 @@ For SNMPv3, provide `version`, `security_level` (`noAuthNoPriv` / `authNoPriv` /
 
 SNMP is collected separately from the nmap scan window with timeout/retry, concurrency and target rate limits. Diagnostic states (`auth_failed`, `timeout`, `unsupported`) are recorded without marking the host as down.
 
+In the **Agents** page each agent can optionally select an SNMP profile and configure an SNMP seed IP/CIDR list; seed entries prioritize matching scan targets for SNMP enrichment. The master sends only non-secret profile metadata and the agent merges local credentials by profile name.
+
+## Ports & Daemons and Banner Sanitization
+
+The host detail page **Porte & Daemon Rilevati** normalizes all port banners before storage and rendering:
+
+- text banners have control/replacement characters removed and are truncated to a safe length;
+- binary/non-UTF-8 payloads are represented as `[binary payload] size=<N> hex=<truncated hex>` and shown with a localized **binary payload** badge and expandable hex excerpt;
+- text responses are shown as **raw response** with an on-demand truncated textual excerpt;
+- tables use fixed/responsive columns with internal horizontal scrolling and `overflow-wrap:anywhere` to avoid layout deformation or page overflow;
+- UDP probes distinguish confirmed `open` from `open_filtered` (stored in existing `ports`/`port_history` state enum, shown as `open|filtered` and excluded from open-only service counts);
+- potential fingerprint conflicts (for example public DNS/Cloudflare fingerprints on a host exposing OpenWrt/uHTTPd/Dropbear services) are flagged with a non-blocking diagnostic badge/tooltip.
+
+## Threat Intelligence (CVE / CWE / KEV / Tech)
+
+- `CVE & CWE Feeds` supports text search (`CVE ID`, `CWE`, description), severity, technology, CWE and `KEV only` filters, sorting by CVSS v3/severity/publication/update date, pagination and total count.
+- CISA KEV entries carry explicit `is_kev`, `kev_due_date` and `kev_ransomware` fields (migration `0016`) with backfill from legacy `raw_json.kev`; KEV entries show a KEV badge and metadata details.
+- CVE IDs link to NVD detail, CWE badges link to correlated CVE searches, and each row exposes keyboard-accessible expandable details.
+- `Node Technologies` shows tracked status, associated-host counts with drill-down to impacted nodes, related CVE/KEV counts, actionable empty states and a quick **New Technology** / **Sync Feed** workflow.
+
+## Maintenance Windows (Mute Rules)
+
+**Finestre di Manutenzione** lets operators schedule `global`, `host`, `network`, `site` or `change_request` maintenance windows with UTC start/end times. Active windows can:
+
+- suppress external notifications and webhooks (`suppress_notifications`);
+- demote actionable events (`suppress_ack_actionable`) so newly ingested events have `requires_ack=0` and active-window events are excluded from `Actionable Unacked` while remaining in history;
+- keep host status, scans and SNMP diagnostics (`auth_failed`, `timeout`, `unsupported`) visible;
+- show `In maintenance` badges on the Operational Summary, host detail and Network Map with links to the active window.
+
+Windows support overlap warnings, `scheduled`/`active`/`expired`/`cancelled` states, early termination (`End now`), filtering by `active`/`upcoming`/`past`, ACL feature `maintenance` and CSRF protection in the PHP console.
+
 ## First Use
 
 1. Open the frontend and log in:
@@ -312,7 +347,8 @@ SNMP is collected separately from the nmap scan window with timeout/retry, concu
    - **Monitoring**, **Notifications**, **Webhook**.
    - **Users, Groups & ACL** — active users, groups, group assignment and per-feature ACL rules.
    - **Report Esecutivi** — generate/download executive reports and manage report schedules.
-   - **Logs** — audit trail.
+   - **Finestre di Manutenzione** — schedule mute windows, overlap checks, early termination and suppression status.
+   - **Logs** — paginated audit trail.
 
 ## Main UI Pages
 
@@ -321,28 +357,29 @@ SNMP is collected separately from the nmap scan window with timeout/retry, concu
 | Dashboard | Operational Summary KPIs, node distribution, active IPs, top services, needs attention |
 | Network Map | Hierarchical interactive map: Sites → Networks/VLANs → Infrastructure → Endpoint clusters |
 | Events | Network events, filtering, pagination and ACK |
-| Hosts / Node details | Inventory, ports, tags, notes, criticality, vulnerabilities, topology |
+| Hosts / Node details | Inventory, sanitized ports/daemons/banners with expansion, tags, notes, criticality, vulnerabilities, topology |
 | Service Tag Cloud | Detected services and hosts by service |
-| Networks | Scan network segments and manual scan jobs |
-| Schedules | Scan schedules (manual / interval / cron) |
-| Agents | Distributed agent registration, tokens, status, capabilities |
+| Networks | Scan network segments, manual scan jobs, edit/delete networks |
+| Schedules | Scan schedules (manual / interval / cron), edit, pause/resume, run now |
+| Agents | Distributed agent registration, multi-network assignment, tokens, status, capabilities, SNMP options |
 | Monitoring | Active ping/TCP/HTTP monitors and checks |
 | Notifications | Notification channels, criticality filters and history |
 | Vulnerabilities | Open findings and status workflow |
-| Intel | CVE/CWE/KEV catalog and tracked technologies |
+| Intel | Filterable/sortable CVE/CWE/KEV feed, KEV badges, tracked technologies and host drill-down |
 | Changes | Change requests and drift verification |
+| Maintenance Windows | Mute rules/maintenance windows for notifications and actionable ACK |
 | Contacts & Groups | Contacts and dynamic user groups |
 | Webhooks | Event webhook subscriptions and delivery state |
 | Executive Reports | On-demand/scheduled executive reports, history, downloads and notification delivery |
 | Users, Groups & ACL | Active users, groups, membership, feature read/write rules |
-| Logs | Action/event/audit log |
+| Logs | Paginated action/event/audit log with filters |
 | Preferences | Email, password and UI language |
 
 ## ACL Model
 
 Features are protected with read/write ACL rules per group. Default `Admins` group has full access. Features include:
 
-`dashboard`, `network_map`, `networks`, `schedules`, `agents`, `hosts`, `contacts_groups`, `vulnerabilities`, `changes`, `reports`, `intel`, `logs`, `webhooks`, `monitoring`, `notifications`, `users`.
+`dashboard`, `network_map`, `reports`, `networks`, `schedules`, `agents`, `hosts`, `contacts_groups`, `vulnerabilities`, `changes`, `maintenance`, `intel`, `logs`, `webhooks`, `monitoring`, `notifications`, `users`.
 
 - Sidebar entries are hidden when the user cannot read the corresponding feature.
 - Direct access to a forbidden page returns HTTP `403` with an `Unauthorized` error.
@@ -372,6 +409,7 @@ cd backend
 - Agent tokens are stored as SHA-256 hashes; the plaintext token is shown only once at creation/reset.
 - JWT secret, `.env` files and agent credentials must never be committed to the repository.
 - SNMP profile credentials are encrypted at rest; graph/detail API responses never expose credentials.
+- Binary/control-character service banners are never stored or rendered raw; API/UI expose only sanitized previews or truncated hex excerpts.
 - Webhook deliveries support optional HMAC-SHA256 signatures.
 - Use HTTPS and a reverse proxy/firewall for production deployments; restrict MariaDB access to the backend host.
 

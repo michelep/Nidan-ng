@@ -38,6 +38,7 @@ from app.core.ack_policy import (
     event_requires_ack,
     resolve_ack_policy_for_site,
 )
+from app.core.maintenance import maintenance_context
 from app.models.models import ActionLog, Host, NetworkChangeEvent, WebhookEndpoint
 
 logger = logging.getLogger("nidan.events")
@@ -207,11 +208,33 @@ def emit_event(
 
     now = datetime.now(timezone.utc)
     host = db.get(Host, host_id) if host_id else None
+    if network_id is None and host is not None and host.network_id is not None:
+        network_id = host.network_id
+    maintenance = maintenance_context(
+        db,
+        host_id=host_id,
+        network_id=network_id,
+        at=now,
+    )
+    suppress_ack = bool(maintenance["in_maintenance"] and maintenance["suppress_ack_actionable"])
+    event_details = dict(details or {})
+    if maintenance["in_maintenance"]:
+        event_details["maintenance"] = {
+            "in_maintenance": True,
+            "window_ids": maintenance["window_ids"],
+            "window_names": [str(window.get("name") or "") for window in maintenance["windows"]],
+            "suppress_notifications": bool(maintenance["suppress_notifications"]),
+            "suppress_ack_actionable": bool(maintenance["suppress_ack_actionable"]),
+        }
     ack_policy = resolve_ack_policy_for_site(db, host.site_id if host else None)
-    event_severity = derive_event_severity(event_type, details) if severity is None else severity
+    event_severity = derive_event_severity(event_type, event_details) if severity is None else severity
     mass_anomaly = False
     cutoff_naive = (now - timedelta(minutes=15)).replace(tzinfo=None)
-    if event_type in MASS_ANOMALY_EVENT_TYPES and int(ack_policy.get("bulk_spike_threshold") or 0) > 0:
+    if (
+        not suppress_ack
+        and event_type in MASS_ANOMALY_EVENT_TYPES
+        and int(ack_policy.get("bulk_spike_threshold") or 0) > 0
+    ):
         try:
             recent_count = db.scalar(
                 select(func.count(NetworkChangeEvent.id)).where(
@@ -233,18 +256,21 @@ def emit_event(
         except Exception:
             mass_anomaly = False
 
-    computed_requires_ack = (
-        bool(requires_ack)
-        if requires_ack is not None
-        else event_requires_ack(
-            event_type,
-            details,
-            host.criticality if host else None,
-            mass_anomaly=mass_anomaly,
-            policy=ack_policy,
-            severity=event_severity,
+    if suppress_ack:
+        computed_requires_ack = False
+    else:
+        computed_requires_ack = (
+            bool(requires_ack)
+            if requires_ack is not None
+            else event_requires_ack(
+                event_type,
+                event_details,
+                host.criticality if host else None,
+                mass_anomaly=mass_anomaly,
+                policy=ack_policy,
+                severity=event_severity,
+            )
         )
-    )
 
     event = NetworkChangeEvent(
         scan_job_id=scan_job_id,
@@ -258,7 +284,7 @@ def emit_event(
         port_number=port_number,
         protocol=protocol,
         summary=summary[:255],
-        details_json=details or {},
+        details_json=event_details,
         acknowledged=False,
         detected_at=now,
     )
@@ -278,7 +304,29 @@ def emit_event(
         )
     )
 
-    _dispatch_webhooks(db, payload)
+    if maintenance["in_maintenance"] and maintenance["suppress_notifications"]:
+        db.add(
+            ActionLog(
+                user_id=None,
+                username=None,
+                action="webhook.suppressed_maintenance",
+                entity_type="network_event",
+                entity_id=str(event.id),
+                description=(
+                    f"Invio webhook soppresso da finestra di manutenzione per evento #{event.id} "
+                    f"({event_type})"
+                )[:500],
+                metadata_json={
+                    "suppressed_maintenance": True,
+                    "window_ids": maintenance["window_ids"],
+                    "event": event_type,
+                    "event_id": event.id,
+                    "summary": summary[:200],
+                },
+            )
+        )
+    else:
+        _dispatch_webhooks(db, payload)
     return event
 
 

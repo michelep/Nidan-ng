@@ -200,13 +200,54 @@ def _resolve_hostname(ip: str) -> str | None:
         return None
 
 
+_BINARY_BANNER_PREFIX = "[binary payload]"
+_BINARY_HEX_BYTES = 64
+_MAX_BANNER_CHARS = 500
+
+
+def _looks_binary_bytes(raw: bytes) -> bool:
+    if not raw:
+        return False
+    if b"\x00" in raw:
+        return True
+    try:
+        text_value = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    if "\ufffd" in text_value:
+        return True
+    for char in text_value:
+        code = ord(char)
+        if (code < 32 and char not in "\t\r\n") or code == 127:
+            return True
+    printable = sum(1 for char in text_value if char.isprintable() or char in "\t\r\n")
+    return (printable / max(1, len(text_value))) < 0.85
+
+
 def _clean_banner(raw: bytes) -> str | None:
     if not raw:
         return None
-    text = raw.decode("utf-8", errors="replace").replace("\r", " ").replace("\n", " ").strip()
-    if not text:
+    if _looks_binary_bytes(raw):
+        hex_part = " ".join(f"{byte:02x}" for byte in raw[:_BINARY_HEX_BYTES])
+        suffix = " ..." if len(raw) > _BINARY_HEX_BYTES else ""
+        return f"{_BINARY_BANNER_PREFIX} size={len(raw)} hex={hex_part}{suffix}".strip()
+    try:
+        text_value = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        hex_part = " ".join(f"{byte:02x}" for byte in raw[:_BINARY_HEX_BYTES])
+        suffix = " ..." if len(raw) > _BINARY_HEX_BYTES else ""
+        return f"{_BINARY_BANNER_PREFIX} size={len(raw)} hex={hex_part}{suffix}".strip()
+    cleaned = []
+    for char in text_value.replace("\r", " ").replace("\n", " ").replace("\t", " "):
+        if ord(char) < 32 or ord(char) == 127 or char == "\ufffd":
+            continue
+        if not char.isprintable() and char != " ":
+            continue
+        cleaned.append(char)
+    text_value = " ".join("".join(cleaned).split()).strip()
+    if not text_value:
         return None
-    return text[:500]
+    return text_value[:_MAX_BANNER_CHARS]
 
 
 def scan_tcp_port(
@@ -242,7 +283,7 @@ def _udp_probe(port: int) -> bytes:
     return b"\x00"
 
 
-def scan_udp_port(ip: str, port: int, timeout: float) -> tuple[bool, str | None]:
+def scan_udp_port(ip: str, port: int, timeout: float) -> tuple[str, str | None]:
     try:
         version = ipaddress.ip_address(ip).version
     except ValueError:
@@ -255,11 +296,15 @@ def scan_udp_port(ip: str, port: int, timeout: float) -> tuple[bool, str | None]
             sock.sendto(_udp_probe(port), (ip, port))
             try:
                 data, _ = sock.recvfrom(1024)
-                return True, _clean_banner(data)
-            except (socket.timeout, ConnectionRefusedError, OSError):
-                return False, None
+                return "open", _clean_banner(data)
+            except socket.timeout:
+                return "open_filtered", None
+            except ConnectionRefusedError:
+                return "closed", None
+            except OSError:
+                return "closed", None
     except OSError:
-        return False, None
+        return "closed", None
 
 
 def _socket_scan(
@@ -289,12 +334,22 @@ def _socket_scan(
                 break
             proto, port = future_map[fut]
             try:
-                is_open, banner = fut.result()
+                result = fut.result()
             except Exception as exc:  # pragma: no cover - difesa da errori imprevisti
                 logger.debug("Porta %s/%s su %s: errore %s", proto, port, ip, exc)
-                is_open, banner = False, None
-            if is_open:
-                open_ports.append({"port_number": port, "protocol": proto, "banner": banner})
+                continue
+            if proto == "tcp":
+                is_open, banner = result
+                if is_open:
+                    open_ports.append(
+                        {"port_number": port, "protocol": proto, "state": "open", "banner": banner}
+                    )
+            else:
+                state, banner = result
+                if state in ("open", "open_filtered"):
+                    open_ports.append(
+                        {"port_number": port, "protocol": proto, "state": state, "banner": banner}
+                    )
     return open_ports
 
 
@@ -361,6 +416,8 @@ def _scan_single_host(
             )
         )
 
+    if not any(p.get("state", "open") == "open" for p in open_ports):
+        open_ports = [p for p in open_ports if p.get("state") != "open_filtered"]
     open_ports.sort(key=lambda x: (x["protocol"], x["port_number"]))
 
     tags: list[str] = []

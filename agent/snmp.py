@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -519,10 +520,26 @@ def enrich_hosts_with_snmp(
             host_map[ip] = item
 
     candidates: list[str] = []
-    for raw_ip in job.get("snmp_seed_ips") or []:
-        ip = str(raw_ip or "").strip()
-        if ip and ip in host_map and ip not in candidates:
-            candidates.append(ip)
+    for raw_seed in job.get("snmp_seed_ips") or []:
+        seed = str(raw_seed or "").strip()
+        if not seed:
+            continue
+        if "/" in seed:
+            try:
+                network = ipaddress.ip_network(seed, strict=False)
+            except ValueError:
+                continue
+            for ip in host_map:
+                if ip in candidates:
+                    continue
+                try:
+                    if ipaddress.ip_address(ip) in network:
+                        candidates.append(ip)
+                except ValueError:
+                    continue
+            continue
+        if seed in host_map and seed not in candidates:
+            candidates.append(seed)
     for item in hosts_data:
         ip = str(item.get("ip_address") or "").strip()
         if not ip or ip in candidates:

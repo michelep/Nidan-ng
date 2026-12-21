@@ -21,6 +21,14 @@ from sqlalchemy.orm import Session, aliased
 from app.core.acl import require_acl
 from app.core.ack_policy import MASS_ANOMALY_EVENT_TYPES, resolve_ack_policy_for_site
 from app.core.database import get_db
+from app.scanner.banner_sanitizer import banner_payload, sanitize_label
+from app.scanner.fingerprint_diagnostics import analyze_host_ports
+from app.core.maintenance import (
+    active_windows,
+    actionable_suppression_condition,
+    maintenance_context,
+    maintenance_host_map,
+)
 from app.models.models import (
     ActionLog,
     Host,
@@ -140,6 +148,7 @@ def _fallback_graph(
             parsed = None
         parsed_networks.append((int(net["id"]), str(net["name"]), str(net["cidr"]), parsed))
 
+    active_maintenance = active_windows(db)
     stats: dict[int, dict[str, Any]] = {
         net_id: {"up": 0, "down": 0, "unknown": 0, "critical": 0, "actionable": 0}
         for net_id, _, _, _ in parsed_networks
@@ -181,6 +190,7 @@ def _fallback_graph(
                 "status": _health(bucket["up"], bucket["down"], bucket["unknown"], critical=bucket["critical"]),
                 "snmp_status": "unknown",
                 "event_spike": False,
+                **_scope_maintenance_flags(active_maintenance, "network", net_id),
             }
         )
     return {
@@ -253,15 +263,20 @@ def _snmp_status_for_hosts(db: Session, host_ids: list[int]) -> dict[int, dict[s
 def _actionable_by_host(db: Session, host_ids: list[int]) -> dict[int, int]:
     if not host_ids:
         return {}
-    rows = db.execute(
+    suppression = actionable_suppression_condition(db, NetworkChangeEvent)
+    if suppression is True:
+        return {}
+    stmt = (
         select(NetworkChangeEvent.host_id, func.count(NetworkChangeEvent.id))
         .where(
             NetworkChangeEvent.host_id.in_(host_ids),
             NetworkChangeEvent.acknowledged.is_(False),
             NetworkChangeEvent.requires_ack.is_(True),
         )
-        .group_by(NetworkChangeEvent.host_id)
-    ).all()
+    )
+    if suppression is not None:
+        stmt = stmt.where(func.coalesce(suppression, False).is_(False))
+    rows = db.execute(stmt.group_by(NetworkChangeEvent.host_id)).all()
     return {int(host_id): int(count_value) for host_id, count_value in rows if host_id is not None}
 
 
@@ -281,14 +296,38 @@ def _spike_by_host(db: Session, host_ids: list[int], threshold: int) -> set[int]
     return {int(host_id) for host_id, count_value in rows if host_id is not None and int(count_value) >= threshold}
 
 
+def _scope_maintenance_flags(active: list[Any], scope_type: str, scope_id: int | None) -> dict[str, Any]:
+    matched = [
+        window
+        for window in active
+        if window.scope_type == "global"
+        or (window.scope_type == scope_type and scope_id is not None and window.scope_id == scope_id)
+    ]
+    if not matched:
+        return {
+            "in_maintenance": False,
+            "maintenance_window_id": None,
+            "maintenance_window_name": None,
+        }
+    first = matched[0]
+    return {
+        "in_maintenance": True,
+        "maintenance_window_id": first.id,
+        "maintenance_window_name": first.name,
+    }
+
+
 def _serialize_host_node(
     host: Host,
     *,
     actionable: dict[int, int],
     snmp: dict[int, dict[str, Any]],
     spikes: set[int],
+    maintenance: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     snmp_info = snmp.get(host.id, {"snmp_status": "unknown", "snmp_error": None})
+    maint = (maintenance or {}).get(host.id, {})
+    windows = maint.get("windows", []) if maint else []
     return {
         "id": f"host:{host.id}",
         "kind": "host",
@@ -306,6 +345,10 @@ def _serialize_host_node(
         "event_spike": host.id in spikes,
         "snmp_status": snmp_info.get("snmp_status", "unknown"),
         "snmp_error": snmp_info.get("snmp_error"),
+        "in_maintenance": bool(maint.get("in_maintenance")),
+        "maintenance_window_id": windows[0]["id"] if windows else None,
+        "maintenance_window_name": windows[0]["name"] if windows else None,
+        "maintenance_windows": windows,
     }
 
 
@@ -346,20 +389,24 @@ def _site_stats(db: Session, group_field: Any, scope_filter: Any | None = None) 
         if str(criticality or "").lower() == "critical":
             bucket["critical"] += count_int
 
-    event_stmt = (
-        select(group_field, func.count(NetworkChangeEvent.id))
-        .select_from(Host)
-        .join(NetworkChangeEvent, NetworkChangeEvent.host_id == Host.id)
-        .where(
-            NetworkChangeEvent.acknowledged.is_(False),
-            NetworkChangeEvent.requires_ack.is_(True),
+    suppression = actionable_suppression_condition(db, NetworkChangeEvent)
+    if suppression is not True:
+        event_stmt = (
+            select(group_field, func.count(NetworkChangeEvent.id))
+            .select_from(Host)
+            .join(NetworkChangeEvent, NetworkChangeEvent.host_id == Host.id)
+            .where(
+                NetworkChangeEvent.acknowledged.is_(False),
+                NetworkChangeEvent.requires_ack.is_(True),
+            )
         )
-    )
-    if scope_filter is not None:
-        event_stmt = event_stmt.where(scope_filter)
-    for group_id, count_value in db.execute(event_stmt.group_by(group_field)).all():
-        key = int(group_id or 0)
-        stats.setdefault(key, _empty_stat_bucket())["actionable"] = int(count_value or 0)
+        if scope_filter is not None:
+            event_stmt = event_stmt.where(scope_filter)
+        if suppression is not None:
+            event_stmt = event_stmt.where(func.coalesce(suppression, False).is_(False))
+        for group_id, count_value in db.execute(event_stmt.group_by(group_field)).all():
+            key = int(group_id or 0)
+            stats.setdefault(key, _empty_stat_bucket())["actionable"] = int(count_value or 0)
 
     spike_stmt = (
         select(group_field, func.count(NetworkChangeEvent.id))
@@ -537,6 +584,7 @@ def _graph_sites(db: Session, *, limit: int, include_stale: bool, include_fdb: b
     truncated = len(sites) > limit
     sites = sites[:limit]
     stats = _site_stats(db, Host.site_id)
+    active_maintenance = active_windows(db)
     nodes: list[dict[str, Any]] = []
     site_ids: set[int] = set()
     for site in sites:
@@ -560,6 +608,7 @@ def _graph_sites(db: Session, *, limit: int, include_stale: bool, include_fdb: b
                 "event_spike": bool(bucket["event_spike"]),
                 "snmp_status": _snmp_summary(bucket),
                 "status": _health(bucket["up"], bucket["down"], bucket["unknown"], bucket["actionable"], bucket["critical"]),
+                **_scope_maintenance_flags(active_maintenance, "site", site.id),
             }
         )
     if 0 in stats:
@@ -582,6 +631,7 @@ def _graph_sites(db: Session, *, limit: int, include_stale: bool, include_fdb: b
                 "event_spike": bool(bucket["event_spike"]),
                 "snmp_status": _snmp_summary(bucket),
                 "status": _health(bucket["up"], bucket["down"], bucket["unknown"], bucket["actionable"], bucket["critical"]),
+                **_scope_maintenance_flags(active_maintenance, "site", 0),
             }
         )
         site_ids.add(0)
@@ -635,11 +685,16 @@ def _graph_site(
     truncated = len(networks) > limit
     networks = networks[:limit]
     stats = _site_stats(db, Host.network_id)
+    active_maintenance = active_windows(db)
+    site_flags = _scope_maintenance_flags(active_maintenance, "site", site_id) if site_id else {}
     nodes: list[dict[str, Any]] = []
     network_ids: set[int] = set()
     for network in networks:
         network_ids.add(network.id)
         bucket = stats.get(network.id, _empty_stat_bucket())
+        network_flags = _scope_maintenance_flags(active_maintenance, "network", network.id)
+        if not network_flags.get("in_maintenance") and site_flags.get("in_maintenance"):
+            network_flags = site_flags
         nodes.append(
             {
                 "id": f"network:{network.id}",
@@ -660,6 +715,7 @@ def _graph_site(
                 "event_spike": bool(bucket["event_spike"]),
                 "snmp_status": _snmp_summary(bucket),
                 "status": _health(bucket["up"], bucket["down"], bucket["unknown"], bucket["actionable"], bucket["critical"]),
+                **network_flags,
             }
         )
     edge_rows = _aggregate_edge_rows(
@@ -706,7 +762,17 @@ def _host_nodes_for_ids(
     actionable = _actionable_by_host(db, ids)
     snmp = _snmp_status_for_hosts(db, ids)
     spikes = _spike_by_host(db, ids, int(policy.get("bulk_spike_threshold") or 0))
-    return [_serialize_host_node(host, actionable=actionable, snmp=snmp, spikes=spikes) for host in ordered]
+    maintenance = maintenance_host_map(db, ids)
+    return [
+        _serialize_host_node(
+            host,
+            actionable=actionable,
+            snmp=snmp,
+            spikes=spikes,
+            maintenance=maintenance,
+        )
+        for host in ordered
+    ]
 
 
 def _graph_network(
@@ -722,6 +788,12 @@ def _graph_network(
         raise LookupError("Rete non trovata")
     site = db.get(Site, network.site_id) if network.site_id else None
     policy = resolve_ack_policy_for_site(db, network.site_id)
+    active_maintenance = active_windows(db)
+    network_flags = _scope_maintenance_flags(active_maintenance, "network", network.id)
+    if not network_flags.get("in_maintenance") and network.site_id:
+        site_flags = _scope_maintenance_flags(active_maintenance, "site", int(network.site_id))
+        if site_flags.get("in_maintenance"):
+            network_flags = site_flags
 
     infra_role_cond = func.lower(func.coalesce(Host.device_role, "")).in_(sorted(INFRA_ROLES))
     infra_source_cond = Host.id.in_(select(TopologyEdge.source_host_id).where(TopologyEdge.stale_count == 0))
@@ -779,21 +851,25 @@ def _graph_network(
 
     # Actionable ACK counts per endpoint cluster / unlinked bucket.
     try:
-        actionable_rows = db.execute(
-            select(role_expr, linked_flag, func.count(NetworkChangeEvent.id))
-            .select_from(Host)
-            .join(NetworkChangeEvent, NetworkChangeEvent.host_id == Host.id)
-            .where(
-                non_infra_cond,
-                NetworkChangeEvent.acknowledged.is_(False),
-                NetworkChangeEvent.requires_ack.is_(True),
+        suppression = actionable_suppression_condition(db, NetworkChangeEvent)
+        if suppression is not True:
+            actionable_stmt = (
+                select(role_expr, linked_flag, func.count(NetworkChangeEvent.id))
+                .select_from(Host)
+                .join(NetworkChangeEvent, NetworkChangeEvent.host_id == Host.id)
+                .where(
+                    non_infra_cond,
+                    NetworkChangeEvent.acknowledged.is_(False),
+                    NetworkChangeEvent.requires_ack.is_(True),
+                )
             )
-            .group_by(role_expr, linked_flag)
-        ).all()
-        for role_value, linked_value, count_value in actionable_rows:
-            cluster_role = str(role_value) if int(linked_value or 0) == 1 else "unlinked"
-            key = ("cluster", cluster_role)
-            cluster_stats.setdefault(key, _empty_stat_bucket())["actionable"] += int(count_value or 0)
+            if suppression is not None:
+                actionable_stmt = actionable_stmt.where(func.coalesce(suppression, False).is_(False))
+            actionable_rows = db.execute(actionable_stmt.group_by(role_expr, linked_flag)).all()
+            for role_value, linked_value, count_value in actionable_rows:
+                cluster_role = str(role_value) if int(linked_value or 0) == 1 else "unlinked"
+                key = ("cluster", cluster_role)
+                cluster_stats.setdefault(key, _empty_stat_bucket())["actionable"] += int(count_value or 0)
     except SQLAlchemyError:
         pass
 
@@ -818,6 +894,7 @@ def _graph_network(
                 "event_spike": bool(bucket["event_spike"]),
                 "snmp_status": "unknown",
                 "status": _health(bucket["up"], bucket["down"], bucket["unknown"], bucket["actionable"], bucket["critical"]),
+                **network_flags,
             }
         )
 
@@ -840,6 +917,7 @@ def _graph_network(
                 "event_spike": False,
                 "snmp_status": "unknown",
                 "status": "unknown",
+                **network_flags,
             }
         )
 
@@ -1363,6 +1441,7 @@ def network_map_host_detail(host_id: int, db: Session = Depends(get_db)):
     snmp = _snmp_status_for_hosts(db, [host.id]).get(
         host.id, {"snmp_status": "unknown", "snmp_error": None}
     )
+    maintenance = maintenance_context(db, host_id=host.id)
     return {
         "id": host.id,
         "ip_address": host.ip_address,
@@ -1378,17 +1457,22 @@ def network_map_host_detail(host_id: int, db: Session = Depends(get_db)):
         "network_cidr": network.cidr if network else None,
         "snmp_status": snmp.get("snmp_status", "unknown"),
         "snmp_error": snmp.get("snmp_error"),
+        "in_maintenance": bool(maintenance["in_maintenance"]),
+        "maintenance": maintenance,
         "interfaces": interfaces[:100],
         "ports": [
             {
                 "port_number": port.port_number,
                 "protocol": port.protocol,
                 "state": port.state,
-                "service_name": port.service_name,
-                "daemon_name": port.daemon_name,
-                "daemon_version": port.daemon_version,
+                "service_name": sanitize_label(port.service_name, 120),
+                "daemon_name": sanitize_label(port.daemon_name, 120),
+                "daemon_version": sanitize_label(port.daemon_version, 100),
+                **banner_payload(port.banner_raw),
+                "fingerprint_diagnostic": diag,
+                "fingerprint_warning": bool(diag.get("has_warning")),
             }
-            for port in ports
+            for port, diag in zip(ports, analyze_host_ports(ports))
         ],
         "edges": edge_items,
         "events": [

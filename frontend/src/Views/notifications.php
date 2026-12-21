@@ -562,10 +562,23 @@ $renderCriticalityFilters = function (array $selectedLevels, bool $overrideHigh,
           <td><?= $esc($hostText) ?></td>
           <td><?= $esc((string)($hItem['subject'] ?? '')) ?></td>
           <td>
-            <span class="badge <?= !empty($hItem['success']) ? 'badge-up' : 'badge-down' ?>">
-              <?= !empty($hItem['success']) ? 'OK' : 'Fallita' ?>
+            <?php
+              $hError = (string)($hItem['error'] ?? '');
+              $hSuppressed = $hError === 'suppressed_maintenance';
+              $hPayload = is_array($hItem['payload_json'] ?? null) ? $hItem['payload_json'] : [];
+              $hMaintNames = [];
+              foreach ((array)($hPayload['maintenance_windows'] ?? []) as $mw) {
+                  if (is_array($mw) && !empty($mw['name'])) {
+                      $hMaintNames[] = (string)$mw['name'];
+                  }
+              }
+            ?>
+            <span class="badge <?= $hSuppressed ? 'badge-maintenance' : (!empty($hItem['success']) ? 'badge-up' : 'badge-down') ?>">
+              <?= $hSuppressed ? $esc($t('Soppressa (manutenzione)')) : (!empty($hItem['success']) ? 'OK' : 'Fallita') ?>
             </span>
-            <?php if (!empty($hItem['error'])): ?>
+            <?php if ($hSuppressed): ?>
+              <div class="muted"><?= $esc($hMaintNames ? implode(', ', $hMaintNames) : $t('Finestre di manutenzione')) ?></div>
+            <?php elseif (!empty($hItem['error'])): ?>
               <div class="muted"><?= $esc((string)$hItem['error']) ?></div>
             <?php endif; ?>
           </td>

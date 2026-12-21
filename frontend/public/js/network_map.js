@@ -185,7 +185,7 @@
       if (!node || !node.id || seen.has(node.id)) return;
       seen.add(node.id);
       const role = node.kind === 'host' ? ('role-' + String(node.device_role || 'unknown').toLowerCase()) : '';
-      const classes = ['kind-' + node.kind, 'status-' + String(node.status || 'unknown'), role].filter(Boolean).join(' ');
+      const classes = ['kind-' + node.kind, 'status-' + String(node.status || 'unknown'), role, node.in_maintenance ? 'in-maintenance' : ''].filter(Boolean).join(' ');
       elements.push({
         group: 'nodes',
         data: Object.assign({}, node, { displayLabel: nodeLabel(node), fillColor: fillFor(node), nodeKind: node.kind }),
@@ -262,6 +262,7 @@
       { selector: 'node.snmp-error', style: { 'border-style': 'dashed', 'border-color': '#fb7185', 'border-width': 4 } },
       { selector: 'node.snmp-unknown', style: { 'border-style': 'dotted', 'border-color': '#64748b' } },
       { selector: 'node.snmp-ok', style: { 'border-style': 'solid' } },
+      { selector: 'node.in-maintenance', style: { 'border-color': '#a855f7', 'border-width': 3, 'underlay-color': '#a855f7', 'underlay-opacity': 0.22, 'underlay-padding': 6 } },
       { selector: 'node.blast-node', style: { 'underlay-color': '#fb7185', 'underlay-opacity': 0.30, 'underlay-padding': 8 } },
       { selector: 'node.blast-origin', style: { 'border-color': '#ffffff', 'border-width': 5 } },
       {
@@ -339,6 +340,9 @@
       }
       if (node.event_spike) {
         badges.appendChild(el('span', 'badge', t('spike') || 'Spike'));
+      }
+      if (node.in_maintenance) {
+        badges.appendChild(el('span', 'badge badge-maintenance', t('inMaintenance')));
       }
       card.appendChild(badges);
       card.addEventListener('click', function () {
@@ -539,6 +543,30 @@
     }
   }
 
+  function appendMaintenanceField(container, nodeOrHost) {
+    const data = nodeOrHost || {};
+    const maintenance = data.maintenance && typeof data.maintenance === 'object' ? data.maintenance : data;
+    const windows = Array.isArray(maintenance.windows) && maintenance.windows.length
+      ? maintenance.windows
+      : (Array.isArray(data.maintenance_windows) ? data.maintenance_windows : []);
+    const firstId = data.maintenance_window_id || (windows[0] && windows[0].id) || null;
+    const firstName = data.maintenance_window_name || (windows[0] && windows[0].name) || null;
+    if (!data.in_maintenance && !windows.length && !firstId) return;
+    const row = el('div', 'map-panel-field');
+    row.appendChild(el('span', 'muted', t('inMaintenance')));
+    const wrap = el('span', 'map-panel-badges');
+    const items = windows.length ? windows : (firstId ? [{ id: firstId, name: firstName || ('#' + firstId) }] : []);
+    items.forEach(function (windowItem, index) {
+      if (index > 0) wrap.appendChild(document.createTextNode(', '));
+      const link = el('a', 'badge badge-maintenance', windowItem.name || ('#' + windowItem.id));
+      link.href = '?page=maintenance&window_id=' + encodeURIComponent(String(windowItem.id));
+      link.title = t('viewMaintenance');
+      wrap.appendChild(link);
+    });
+    row.appendChild(wrap);
+    container.appendChild(row);
+  }
+
   function appendField(container, label, value) {
     const row = el('div', 'map-panel-field');
     row.appendChild(el('span', 'muted', label));
@@ -570,6 +598,7 @@
     appendField(panelContentEl, t('criticality'), data.criticality);
     appendField(panelContentEl, 'Actionable Unacked', data.actionable_unacked);
     appendField(panelContentEl, t('status'), data.status);
+    appendMaintenanceField(panelContentEl, data);
 
     const actions = el('div', 'map-panel-actions');
     if (data.kind === 'site' || data.kind === 'network' || data.kind === 'cluster') {
@@ -595,6 +624,7 @@
     appendField(panelContentEl, t('network'), host.network_name || '—');
     appendField(panelContentEl, t('snmpStatus'), host.snmp_status || 'unknown');
     if (host.snmp_error) appendField(panelContentEl, 'SNMP error', host.snmp_error);
+    appendMaintenanceField(panelContentEl, host);
 
     const actions = el('div', 'map-panel-actions');
     const hostLink = el('a', 'btn btn-sm btn-primary', t('hostDetail'));
@@ -650,6 +680,7 @@
     appendField(panelContentEl, t('deviceRole'), data.device_role || '—');
     appendField(panelContentEl, t('criticality'), data.criticality || '—');
     appendField(panelContentEl, t('status'), data.status || '—');
+    appendMaintenanceField(panelContentEl, data);
     panelContentEl.appendChild(el('p', 'muted', t('loading')));
     updateBlastNotice();
     fetchJson(apiUrl({ endpoint: 'host', id: data.host_id }))

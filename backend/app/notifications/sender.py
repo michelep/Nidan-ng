@@ -26,6 +26,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.events import emit_event
+from app.core.maintenance import maintenance_context
 from app.models.models import ActionLog, NotificationChannel, NotificationHistory
 
 
@@ -144,6 +145,64 @@ def send_notification(
 ) -> dict[str, Any]:
     config = channel.config or {}
     channel_type = str(channel.channel_type or "").lower()
+
+    maintenance = (
+        maintenance_context(db, host_id=host_id, monitor_id=monitor_id)
+        if (host_id is not None or monitor_id is not None)
+        else {"in_maintenance": False, "suppress_notifications": False, "window_ids": [], "windows": []}
+    )
+    if maintenance["in_maintenance"] and maintenance["suppress_notifications"]:
+        suppressed_payload = dict(payload or {})
+        suppressed_payload["suppressed_maintenance"] = True
+        suppressed_payload["maintenance_window_ids"] = maintenance["window_ids"]
+        suppressed_payload["maintenance_windows"] = [
+            {"id": window.get("id"), "name": window.get("name")}
+            for window in maintenance["windows"]
+        ]
+        db.add(
+            ActionLog(
+                user_id=None,
+                username=None,
+                action="notification.suppressed_maintenance",
+                entity_type="notification_channel",
+                entity_id=str(channel.id),
+                description=(
+                    f"Notifica soppressa da finestra di manutenzione per canale '{channel.name}' "
+                    f"({channel_type})"
+                )[:500],
+                metadata_json={
+                    "channel_id": channel.id,
+                    "channel_type": channel_type,
+                    "name": channel.name,
+                    "subject": subject[:200],
+                    "suppressed_maintenance": True,
+                    "window_ids": maintenance["window_ids"],
+                    "host_id": host_id,
+                    "monitor_id": monitor_id,
+                },
+            )
+        )
+        db.add(
+            NotificationHistory(
+                channel_id=channel.id,
+                channel_name=channel.name,
+                channel_type=channel_type,
+                monitor_id=monitor_id,
+                host_id=host_id,
+                subject=subject[:255],
+                message=body,
+                payload_json=suppressed_payload,
+                success=False,
+                error="suppressed_maintenance",
+            )
+        )
+        return {
+            "ok": True,
+            "suppressed": True,
+            "suppressed_maintenance": True,
+            "error": "suppressed_maintenance",
+            "window_ids": maintenance["window_ids"],
+        }
 
     if channel_type == "mail":
         ok, error = _send_mail(config, subject, body)

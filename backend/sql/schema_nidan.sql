@@ -148,8 +148,35 @@ CREATE TABLE IF NOT EXISTS `scan_networks` (
   UNIQUE KEY `name` (`name`),
   KEY `created_by` (`created_by`),
   KEY `idx_scan_networks_site` (`site_id`),
+  KEY `idx_scan_networks_cidr` (`cidr`),
+  KEY `idx_scan_networks_site_name` (`site_id`,`name`),
   CONSTRAINT `scan_networks_ibfk_1` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
   CONSTRAINT `scan_networks_ibfk_site` FOREIGN KEY (`site_id`) REFERENCES `sites` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `snmp_profiles` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `version` enum('v1','v2c','v3') NOT NULL DEFAULT 'v2c',
+  `security_level` varchar(32) DEFAULT NULL,
+  `username` varchar(120) DEFAULT NULL,
+  `auth_protocol` varchar(32) DEFAULT NULL,
+  `priv_protocol` varchar(32) DEFAULT NULL,
+  `community_encrypted` text DEFAULT NULL,
+  `auth_password_encrypted` text DEFAULT NULL,
+  `priv_password_encrypted` text DEFAULT NULL,
+  `port` int(11) NOT NULL DEFAULT 161,
+  `timeout_seconds` decimal(5,2) NOT NULL DEFAULT 2.00,
+  `retries` int(11) NOT NULL DEFAULT 1,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_snmp_profiles_name` (`name`),
+  KEY `idx_snmp_profiles_active` (`is_active`),
+  CONSTRAINT `snmp_profiles_ibfk_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
@@ -158,10 +185,11 @@ CREATE TABLE IF NOT EXISTS `scan_agents` (
   `name` varchar(150) NOT NULL,
   `token_hash` varchar(64) NOT NULL,
   `zone_label` varchar(120) DEFAULT NULL,
-  `network_id` int(11) DEFAULT NULL,
   `ip_address` varchar(45) DEFAULT NULL,
   `version` varchar(64) DEFAULT NULL,
   `capabilities` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`capabilities`)),
+  `snmp_profile_id` int(11) DEFAULT NULL,
+  `snmp_seed_ips` text DEFAULT NULL,
   `status` enum('online','offline','busy') NOT NULL,
   `is_active` tinyint(1) NOT NULL,
   `last_heartbeat` datetime DEFAULT NULL,
@@ -170,8 +198,19 @@ CREATE TABLE IF NOT EXISTS `scan_agents` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `name` (`name`),
   UNIQUE KEY `token_hash` (`token_hash`),
-  KEY `network_id` (`network_id`),
-  CONSTRAINT `scan_agents_ibfk_1` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE SET NULL
+  KEY `idx_scan_agents_snmp_profile` (`snmp_profile_id`),
+  CONSTRAINT `fk_scan_agents_snmp_profile` FOREIGN KEY (`snmp_profile_id`) REFERENCES `snmp_profiles` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `scan_agent_networks` (
+  `agent_id` int(11) NOT NULL,
+  `network_id` int(11) NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`agent_id`,`network_id`),
+  KEY `idx_scan_agent_networks_network` (`network_id`),
+  CONSTRAINT `fk_scan_agent_networks_agent` FOREIGN KEY (`agent_id`) REFERENCES `scan_agents` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_scan_agent_networks_network` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
@@ -255,31 +294,6 @@ CREATE TABLE IF NOT EXISTS `hosts` (
   KEY `idx_hosts_network_id` (`network_id`),
   CONSTRAINT `hosts_ibfk_site` FOREIGN KEY (`site_id`) REFERENCES `sites` (`id`) ON DELETE SET NULL,
   CONSTRAINT `hosts_ibfk_network` FOREIGN KEY (`network_id`) REFERENCES `scan_networks` (`id`) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
-
-
-CREATE TABLE IF NOT EXISTS `snmp_profiles` (
-  `id` int(11) NOT NULL AUTO_INCREMENT,
-  `name` varchar(150) NOT NULL,
-  `version` enum('v1','v2c','v3') NOT NULL DEFAULT 'v2c',
-  `security_level` varchar(32) DEFAULT NULL,
-  `username` varchar(120) DEFAULT NULL,
-  `auth_protocol` varchar(32) DEFAULT NULL,
-  `priv_protocol` varchar(32) DEFAULT NULL,
-  `community_encrypted` text DEFAULT NULL,
-  `auth_password_encrypted` text DEFAULT NULL,
-  `priv_password_encrypted` text DEFAULT NULL,
-  `port` int(11) NOT NULL DEFAULT 161,
-  `timeout_seconds` decimal(5,2) NOT NULL DEFAULT 2.00,
-  `retries` int(11) NOT NULL DEFAULT 1,
-  `is_active` tinyint(1) NOT NULL DEFAULT 1,
-  `created_by` int(11) DEFAULT NULL,
-  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
-  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_snmp_profiles_name` (`name`),
-  KEY `idx_snmp_profiles_active` (`is_active`),
-  CONSTRAINT `snmp_profiles_ibfk_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
@@ -500,11 +514,19 @@ CREATE TABLE IF NOT EXISTS `cve_entries` (
   `published_at` datetime DEFAULT NULL,
   `modified_at` datetime DEFAULT NULL,
   `source_feed` varchar(64) NOT NULL,
+  `is_kev` tinyint(1) NOT NULL DEFAULT 0,
+  `kev_due_date` datetime DEFAULT NULL,
+  `kev_ransomware` varchar(32) DEFAULT NULL,
   `raw_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`raw_json`)),
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
-  UNIQUE KEY `cve_id` (`cve_id`)
+  UNIQUE KEY `cve_id` (`cve_id`),
+  KEY `idx_cve_entries_kev` (`is_kev`),
+  KEY `idx_cve_entries_severity` (`severity`),
+  KEY `idx_cve_entries_cvss_v3` (`cvss_v3_score`),
+  KEY `idx_cve_entries_published` (`published_at`),
+  KEY `idx_cve_entries_modified` (`modified_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
@@ -615,6 +637,33 @@ CREATE TABLE IF NOT EXISTS `change_host_links` (
   KEY `host_id` (`host_id`),
   CONSTRAINT `change_host_links_ibfk_1` FOREIGN KEY (`change_id`) REFERENCES `change_requests` (`id`) ON DELETE CASCADE,
   CONSTRAINT `change_host_links_ibfk_2` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `maintenance_windows` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(150) NOT NULL,
+  `reason` text DEFAULT NULL,
+  `scope_type` enum('host','network','site','change_request','global') NOT NULL DEFAULT 'global',
+  `scope_id` int(11) DEFAULT NULL,
+  `change_request_id` int(11) DEFAULT NULL,
+  `starts_at` datetime(6) NOT NULL,
+  `ends_at` datetime(6) NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `status` enum('scheduled','active','expired','cancelled') NOT NULL DEFAULT 'scheduled',
+  `suppress_notifications` tinyint(1) NOT NULL DEFAULT 1,
+  `suppress_ack_actionable` tinyint(1) NOT NULL DEFAULT 1,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_maintenance_windows_scope` (`scope_type`,`scope_id`,`starts_at`,`ends_at`),
+  KEY `idx_maintenance_windows_time` (`starts_at`,`ends_at`),
+  KEY `idx_maintenance_windows_active` (`is_active`,`status`,`starts_at`,`ends_at`),
+  KEY `idx_maintenance_windows_change_request` (`change_request_id`),
+  KEY `idx_maintenance_windows_created_by` (`created_by`),
+  CONSTRAINT `fk_maintenance_windows_change_request` FOREIGN KEY (`change_request_id`) REFERENCES `change_requests` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_maintenance_windows_user` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
@@ -870,6 +919,7 @@ CROSS JOIN (
     SELECT 'contacts_groups' UNION ALL
     SELECT 'vulnerabilities' UNION ALL
     SELECT 'changes' UNION ALL
+    SELECT 'maintenance' UNION ALL
     SELECT 'intel' UNION ALL
     SELECT 'logs' UNION ALL
     SELECT 'webhooks' UNION ALL

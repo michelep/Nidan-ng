@@ -41,6 +41,14 @@ cve_cwe_links_table = Table(
     Column("cwe_id", ForeignKey("cwe_entries.cwe_id", ondelete="RESTRICT"), primary_key=True),
 )
 
+scan_agent_networks_table = Table(
+    "scan_agent_networks",
+    Base.metadata,
+    Column("agent_id", ForeignKey("scan_agents.id", ondelete="CASCADE"), primary_key=True),
+    Column("network_id", ForeignKey("scan_networks.id", ondelete="CASCADE"), primary_key=True),
+    Column("created_at", DateTime(6), server_default=func.now(), nullable=False),
+)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -152,10 +160,13 @@ class ScanAgent(Base):
     name: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     zone_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    network_id: Mapped[int | None] = mapped_column(ForeignKey("scan_networks.id", ondelete="SET NULL"), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
     version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     capabilities: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    snmp_profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("snmp_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    snmp_seed_ips: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(Enum("online", "offline", "busy"), default="offline", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_heartbeat: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
@@ -478,6 +489,9 @@ class CveEntry(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
     modified_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
     source_feed: Mapped[str] = mapped_column(String(64), default="nvd", nullable=False)
+    is_kev: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    kev_due_date: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    kev_ransomware: Mapped[str | None] = mapped_column(String(32), nullable=True)
     raw_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -565,6 +579,43 @@ class ChangeRequest(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     host_links: Mapped[list["ChangeHostLink"]] = relationship(back_populates="change", cascade="all, delete-orphan")
+
+
+class MaintenanceWindow(Base):
+    __tablename__ = "maintenance_windows"
+    __table_args__ = (
+        Index("idx_maintenance_windows_scope", "scope_type", "scope_id", "starts_at", "ends_at"),
+        Index("idx_maintenance_windows_time", "starts_at", "ends_at"),
+        Index("idx_maintenance_windows_active", "is_active", "status", "starts_at", "ends_at"),
+        Index("idx_maintenance_windows_change_request", "change_request_id"),
+        Index("idx_maintenance_windows_created_by", "created_by"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scope_type: Mapped[str] = mapped_column(
+        Enum("host", "network", "site", "change_request", "global"),
+        default="global",
+        nullable=False,
+    )
+    scope_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    change_request_id: Mapped[int | None] = mapped_column(
+        ForeignKey("change_requests.id", ondelete="SET NULL"), nullable=True
+    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime(6), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(6), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum("scheduled", "active", "expired", "cancelled"),
+        default="scheduled",
+        nullable=False,
+    )
+    suppress_notifications: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    suppress_ack_actionable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
 class ChangeHostLink(Base):

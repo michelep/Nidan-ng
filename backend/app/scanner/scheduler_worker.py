@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from app.core.database import SessionLocal
-from app.models.models import ScanAgent, ScanJob
+from app.models.models import ScanAgent, ScanJob, scan_agent_networks_table
 
 try:
     from croniter import croniter  # type: ignore[import-not-found]
@@ -35,6 +35,18 @@ def _handle_signal(signum: int, _frame: Any) -> None:
     global _STOP_REQUESTED
     logger.info("Ricevuto segnale %s: arresto pulito dello scheduler in corso...", signum)
     _STOP_REQUESTED = True
+
+
+def is_valid_cron(expression: str) -> bool:
+    expr = str(expression or "").strip()
+    if not expr:
+        return False
+    if croniter is None:
+        return False
+    try:
+        return bool(croniter.is_valid(expr))
+    except Exception:
+        return False
 
 
 def compute_next_run(schedule: dict[str, Any], reference_time: datetime) -> datetime | None:
@@ -156,7 +168,11 @@ def run_schedule_once(db: Session, schedule: dict[str, Any], now: datetime) -> i
     next_run = compute_next_run(schedule, now)
     assigned_agent = db.scalar(
         select(ScanAgent)
-        .where(ScanAgent.network_id == schedule["network_id"], ScanAgent.is_active.is_(True))
+        .join(scan_agent_networks_table, scan_agent_networks_table.c.agent_id == ScanAgent.id)
+        .where(
+            scan_agent_networks_table.c.network_id == schedule["network_id"],
+            ScanAgent.is_active.is_(True),
+        )
         .order_by(ScanAgent.id.asc())
     )
     if assigned_agent is None:

@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.models import Host
+from app.scanner.banner_sanitizer import sanitize_banner
 from app.scanner.daemon_fingerprinter import fingerprint_banner
 
 logger = logging.getLogger("nidan.host_identity")
@@ -99,7 +100,7 @@ def build_port_signatures(observations: list[dict[str, Any]]) -> list[str]:
         protocol = str(obs.get("protocol") or "")
         if port <= 0 or protocol not in ("tcp", "udp"):
             continue
-        fp = fingerprint_banner(obs.get("banner"), port, protocol)
+        fp = fingerprint_banner(sanitize_banner(obs.get("banner")), port, protocol)
         service_name = str(obs.get("service_name") or fp.service_name or "")
         daemon_name = str(obs.get("daemon_name") or fp.daemon_name or "")
         daemon_version = str(obs.get("daemon_version") or fp.daemon_version or "")

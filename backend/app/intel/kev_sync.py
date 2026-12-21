@@ -101,6 +101,7 @@ def upsert_kev_items(
         short_desc = str(item.get("shortDescription") or vuln_name).strip()
         required_action = str(item.get("requiredAction") or "").strip()
         due_date_str = str(item.get("dueDate") or "").strip()
+        due_date_dt = _parse_kev_date(due_date_str)
         ransomware_use = str(item.get("knownRansomwareCampaignUse") or "").strip()
 
         summary_kev = f"[CISA KEV] {vendor_proj} {product} - {vuln_name}: {short_desc}".strip()
@@ -131,6 +132,9 @@ def upsert_kev_items(
                 published_at=date_added_dt,
                 modified_at=date_added_dt,
                 source_feed="cisa_kev",
+                is_kev=True,
+                kev_due_date=due_date_dt,
+                kev_ransomware=ransomware_use[:32] or None,
                 raw_json=kev_meta,
             )
             db.add(cve_entry)
@@ -139,6 +143,11 @@ def upsert_kev_items(
             existing_raw = dict(cve_entry.raw_json) if isinstance(cve_entry.raw_json, dict) else {}
             existing_raw.update(kev_meta)
             cve_entry.raw_json = existing_raw
+            cve_entry.is_kev = True
+            if due_date_dt is not None:
+                cve_entry.kev_due_date = due_date_dt
+            if ransomware_use:
+                cve_entry.kev_ransomware = ransomware_use[:32]
             if cve_entry.source_feed == "nvd":
                 cve_entry.source_feed = "nvd+cisa_kev"
             existing_mod = _as_utc(cve_entry.modified_at)

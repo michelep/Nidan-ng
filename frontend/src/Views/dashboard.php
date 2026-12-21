@@ -72,7 +72,15 @@ $summary = (!empty($summaryRes['ok']) && is_array($summaryRes['data'])) ? $summa
     'warning_hosts' => 0,
     'critical_vulnerabilities' => 0,
     'risk_score' => 0.0,
+    'maintenance_active_count' => 0,
+    'maintenance_windows' => [],
 ];
+
+$maintenanceWindows = (isset($summary['maintenance_windows']) && is_array($summary['maintenance_windows']))
+    ? $summary['maintenance_windows']
+    : [];
+$maintenanceActiveCount = (int)($summary['maintenance_active_count'] ?? count($maintenanceWindows));
+$firstMaintenanceWindow = $maintenanceWindows[0] ?? null;
 
 $chartsRes = $api->request('GET', 'dashboard/charts?' . http_build_query($scopeParams));
 $chartsData = (!empty($chartsRes['ok']) && is_array($chartsRes['data'])) ? $chartsRes['data'] : [
@@ -270,6 +278,17 @@ $scorePct = max(0.0, min(100.0, $riskScore * 10.0));
         <span aria-hidden="true">·</span>
         <a class="ops-meta-link" href="?page=agents">Agenti Online: <strong><?= $onlineAgents ?></strong></a>
       </div>
+      <?php if ($maintenanceActiveCount > 0): ?>
+        <div class="ops-maintenance">
+          <a class="badge badge-maintenance" href="?page=maintenance&amp;window_id=<?= (int)($firstMaintenanceWindow['id'] ?? 0) ?>">
+            <i class="fa-solid fa-wrench" aria-hidden="true"></i>
+            <?= $e($t('In maintenance')) ?>: <?= $maintenanceActiveCount ?>
+          </a>
+          <?php if (!empty($firstMaintenanceWindow['name'])): ?>
+            <span class="muted"><?= $e((string)$firstMaintenanceWindow['name']) ?></span>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
     </div>
     <div class="ops-toolbar">
       <?php if ($sites || $networks): ?>
@@ -567,6 +586,13 @@ $scorePct = max(0.0, min(100.0, $riskScore * 10.0));
                 <td>
                   <span class="badge badge-up"><?= $e($itemStatus) ?></span>
                   <span class="muted active-ip-time"><?= $e($lastActivity) ?></span>
+                  <?php if (!empty($ipItem['in_maintenance'])): ?>
+                    <?php $itemMaint = is_array($ipItem['maintenance_windows'][0] ?? null) ? $ipItem['maintenance_windows'][0] : []; ?>
+                    <a class="badge badge-maintenance" href="?page=maintenance&amp;window_id=<?= (int)($itemMaint['id'] ?? 0) ?>"
+                       title="<?= $e((string)($itemMaint['name'] ?? $t('Finestre di manutenzione'))) ?>">
+                      <?= $e($t('In maintenance')) ?>
+                    </a>
+                  <?php endif; ?>
                 </td>
               </tr>
             <?php endforeach; ?>

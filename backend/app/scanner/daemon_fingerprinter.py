@@ -7,6 +7,8 @@
 import re
 from dataclasses import dataclass
 
+from app.scanner.banner_sanitizer import BINARY_PREFIX, sanitize_banner
+
 
 @dataclass
 class FingerprintResult:
@@ -42,11 +44,12 @@ def fingerprint_banner(banner: str | None, port: int, protocol: str) -> Fingerpr
         (6379, "tcp"): "redis",
     }.get((port, protocol))
 
-    if not banner:
+    safe_banner = sanitize_banner(banner)
+    if not safe_banner or safe_banner.startswith(BINARY_PREFIX):
         return FingerprintResult(default_service, None, None, None)
 
     for pattern, svc, daemon, fixed_ver, tech in FINGERPRINT_RULES:
-        match = pattern.search(banner)
+        match = pattern.search(safe_banner)
         if match:
             version = fixed_ver
             if version is None and match.groups():

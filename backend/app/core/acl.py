@@ -27,6 +27,7 @@ ACL_FEATURES: dict[str, str] = {
     "contacts_groups": "Referenti",
     "vulnerabilities": "Vulnerabilities",
     "changes": "Change Management",
+    "maintenance": "Finestre di Manutenzione",
     "intel": "CVE / CWE / KEV / Tech",
     "logs": "Audit & Action Logs",
     "webhooks": "Webhook & Notifiche Eventi",

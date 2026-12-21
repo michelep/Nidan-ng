@@ -272,6 +272,25 @@ $contacts = (!empty($contactsRes['ok']) && is_array($contactsRes['data'])) ? $co
       · Scansione vulnerabilità:
       <span class="badge <?= $vulnEnabled ? 'badge-up' : 'badge-down' ?>"><?= $vulnEnabled ? 'Abilitata' : 'Disabilitata' ?></span>
     </p>
+    <?php
+      $hostMaintenance = is_array($host['maintenance'] ?? null) ? $host['maintenance'] : [];
+      $hostMaintenanceWindows = is_array($hostMaintenance['windows'] ?? null) ? $hostMaintenance['windows'] : [];
+      $hostInMaintenance = !empty($host['in_maintenance']) || !empty($hostMaintenance['in_maintenance']);
+    ?>
+    <?php if ($hostInMaintenance): ?>
+      <p class="host-maintenance-row">
+        <span class="badge badge-maintenance">
+          <i class="fa-solid fa-wrench" aria-hidden="true"></i>
+          <?= htmlspecialchars(\Nidan\I18n\LangTools::t('In maintenance'), ENT_QUOTES, 'UTF-8') ?>
+        </span>
+        <?php foreach ($hostMaintenanceWindows as $mw): ?>
+          <?php $mwId = (int)($mw['id'] ?? 0); if ($mwId <= 0) { continue; } ?>
+          <a class="badge badge-maintenance" href="?page=maintenance&amp;window_id=<?= $mwId ?>">
+            <?= htmlspecialchars((string)($mw['name'] ?? ('#' . $mwId)), ENT_QUOTES, 'UTF-8') ?>
+          </a>
+        <?php endforeach; ?>
+      </p>
+    <?php endif; ?>
   </div>
 
   <?php if ($canWriteHosts): ?>
@@ -425,22 +444,108 @@ $contacts = (!empty($contactsRes['ok']) && is_array($contactsRes['data'])) ? $co
   </div>
 
   <div class="card">
-    <h3>Porte & Daemon Rilevati</h3>
-    <table>
-      <thead><tr><th>Porta</th><th>Stato</th><th>Servizio</th><th>Daemon & Versione</th><th>Banner</th></tr></thead>
-      <tbody>
-        <?php foreach ($ports as $p): ?>
+    <h3><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Porte & Daemon Rilevati'), ENT_QUOTES, 'UTF-8') ?></h3>
+    <?php
+      $portDiagnosticText = static function (array $port): string {
+          $codes = is_array($port['fingerprint_diagnostic']['codes'] ?? null)
+              ? $port['fingerprint_diagnostic']['codes']
+              : [];
+          $labels = [];
+          foreach ($codes as $code) {
+              $label = match ((string)$code) {
+                  'port_service_mismatch' => \Nidan\I18n\LangTools::t('Il servizio/daemon non corrisponde alla porta tipica'),
+                  'dns_proxy_possible' => \Nidan\I18n\LangTools::t('Possibile NAT/redirect o DNS proxy'),
+                  'host_fingerprint_conflict' => \Nidan\I18n\LangTools::t('Fingerprint in conflitto con il contesto dell\'host'),
+                  default => (string)$code,
+              };
+              if ($label !== '' && !in_array($label, $labels, true)) {
+                  $labels[] = $label;
+              }
+          }
+          return implode(' · ', $labels);
+      };
+    ?>
+    <div class="ports-table-wrap">
+      <table class="ports-table">
+        <thead>
           <tr>
-            <td><code><?= htmlspecialchars(strtoupper((string)$p['protocol']) . '/' . (int)$p['port_number'], ENT_QUOTES, 'UTF-8') ?></code></td>
-            <td><?= htmlspecialchars((string)$p['state'], ENT_QUOTES, 'UTF-8') ?></td>
-            <td><?= htmlspecialchars((string)($p['service_name'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></td>
-            <td><?= htmlspecialchars((string)(($p['daemon_name'] ?? '-') . ' ' . ($p['daemon_version'] ?? '')), ENT_QUOTES, 'UTF-8') ?></td>
-            <td><code><?= htmlspecialchars((string)($p['banner_raw'] ?? ''), ENT_QUOTES, 'UTF-8') ?></code></td>
+            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Porta'), ENT_QUOTES, 'UTF-8') ?></th>
+            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Stato'), ENT_QUOTES, 'UTF-8') ?></th>
+            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Servizio'), ENT_QUOTES, 'UTF-8') ?></th>
+            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Daemon & Versione'), ENT_QUOTES, 'UTF-8') ?></th>
+            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Banner'), ENT_QUOTES, 'UTF-8') ?></th>
           </tr>
-        <?php endforeach; ?>
-        <?php if (!$ports): ?><tr><td colspan="5" class="muted">Nessuna porta rilevata.</td></tr><?php endif; ?>
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          <?php foreach ($ports as $p): ?>
+            <?php
+              $portState = (string)($p['state'] ?? 'open');
+              $portStateLabel = $portState === 'open_filtered' ? 'open|filtered' : $portState;
+              $portStateClass = $portState === 'open' ? 'badge-up' : ($portState === 'closed' ? 'badge-down' : '');
+              $portService = (string)($p['service_name'] ?? '');
+              $portDaemon = trim((string)($p['daemon_name'] ?? '') . ' ' . (string)($p['daemon_version'] ?? ''));
+              $bannerRaw = preg_replace('/[\x00-\x1F\x7F]/', ' ', (string)($p['banner_raw'] ?? '')) ?? '';
+              $bannerRaw = preg_replace('/\s+/', ' ', $bannerRaw) ?? $bannerRaw;
+              $bannerKind = (string)($p['banner_kind'] ?? ($bannerRaw !== '' ? 'text' : 'none'));
+              $bannerPreview = (string)($p['banner_preview'] ?? mb_substr(trim($bannerRaw), 0, 180));
+              $bannerHex = (string)($p['banner_hex_preview'] ?? '');
+              $bannerSize = $p['banner_binary_size'] ?? null;
+              $bannerTruncated = !empty($p['banner_truncated']);
+              $diagText = $portDiagnosticText($p);
+            ?>
+            <tr>
+              <td><code><?= htmlspecialchars(strtoupper((string)($p['protocol'] ?? '')) . '/' . (int)($p['port_number'] ?? 0), ENT_QUOTES, 'UTF-8') ?></code></td>
+              <td>
+                <span class="badge <?= $portStateClass ?>"><?= htmlspecialchars($portStateLabel, ENT_QUOTES, 'UTF-8') ?></span>
+              </td>
+              <td>
+                <?= $portService !== '' ? htmlspecialchars($portService, ENT_QUOTES, 'UTF-8') : '<span class="muted">—</span>' ?>
+                <?php if ($diagText !== ''): ?>
+                  <span class="badge fingerprint-warning"
+                        title="<?= htmlspecialchars($diagText, ENT_QUOTES, 'UTF-8') ?>"
+                        aria-label="<?= htmlspecialchars(\Nidan\I18n\LangTools::t('Fingerprint sospetto') . ': ' . $diagText, ENT_QUOTES, 'UTF-8') ?>">
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    <?= htmlspecialchars(\Nidan\I18n\LangTools::t('Fingerprint sospetto'), ENT_QUOTES, 'UTF-8') ?>
+                  </span>
+                <?php endif; ?>
+              </td>
+              <td><?= $portDaemon !== '' ? htmlspecialchars($portDaemon, ENT_QUOTES, 'UTF-8') : '<span class="muted">—</span>' ?></td>
+              <td>
+                <?php if ($bannerKind === 'none' || ($bannerKind !== 'binary' && $bannerRaw === '')): ?>
+                  <span class="muted">—</span>
+                <?php elseif ($bannerKind === 'binary'): ?>
+                  <details class="banner-details">
+                    <summary>
+                      <span class="badge banner-badge banner-binary"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('payload binario'), ENT_QUOTES, 'UTF-8') ?></span>
+                      <?php if ($bannerSize !== null): ?><span class="muted">(<?= (int)$bannerSize ?> B)</span><?php endif; ?>
+                    </summary>
+                    <div class="banner-expand">
+                      <div class="muted"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('estratto hex (troncato)'), ENT_QUOTES, 'UTF-8') ?></div>
+                      <pre class="banner-pre"><?= htmlspecialchars($bannerHex !== '' ? $bannerHex : '—', ENT_QUOTES, 'UTF-8') ?></pre>
+                    </div>
+                  </details>
+                <?php else: ?>
+                  <details class="banner-details">
+                    <summary>
+                      <span class="badge banner-badge"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('risposta grezza'), ENT_QUOTES, 'UTF-8') ?></span>
+                      <code class="banner-preview"><?= htmlspecialchars($bannerPreview, ENT_QUOTES, 'UTF-8') ?></code>
+                    </summary>
+                    <div class="banner-expand">
+                      <div class="muted">
+                        <?= htmlspecialchars(\Nidan\I18n\LangTools::t('estratto testuale (troncato)'), ENT_QUOTES, 'UTF-8') ?>
+                        <?php if ($bannerTruncated): ?> · <?= htmlspecialchars(\Nidan\I18n\LangTools::t('troncato'), ENT_QUOTES, 'UTF-8') ?><?php endif; ?>
+                      </div>
+                      <pre class="banner-pre"><?= htmlspecialchars($bannerRaw, ENT_QUOTES, 'UTF-8') ?></pre>
+                    </div>
+                  </details>
+                <?php endif; ?>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+          <?php if (!$ports): ?><tr><td colspan="5" class="muted"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Nessuna porta rilevata.'), ENT_QUOTES, 'UTF-8') ?></td></tr><?php endif; ?>
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <div class="card">

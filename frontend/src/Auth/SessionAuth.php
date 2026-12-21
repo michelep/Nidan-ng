@@ -76,4 +76,24 @@ final class SessionAuth
     {
         return in_array(self::role(), ['admin', 'operator'], true);
     }
+
+    public static function csrfToken(): string
+    {
+        self::start();
+        if (empty($_SESSION['nidan_csrf']) || !is_string($_SESSION['nidan_csrf'])) {
+            $_SESSION['nidan_csrf'] = bin2hex(random_bytes(32));
+        }
+        return $_SESSION['nidan_csrf'];
+    }
+
+    public static function verifyCsrf(?string $token): bool
+    {
+        self::start();
+        $expected = $_SESSION['nidan_csrf'] ?? '';
+        return is_string($expected)
+            && $expected !== ''
+            && is_string($token)
+            && $token !== ''
+            && hash_equals($expected, $token);
+    }
 }

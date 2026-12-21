@@ -29,6 +29,7 @@ from app.core.ack_policy import (
 )
 
 from app.core.events import send_webhook_to_endpoint
+from app.core.maintenance import maintenance_context
 from app.models.models import (
     ActionLog,
     Host,
@@ -79,6 +80,8 @@ def _trigger_monitor_action(db: Session, monitor: HostMonitor, detail: str) -> N
     )
     action_result: dict[str, Any] = {"action_type": monitor.action_type}
 
+    maintenance = maintenance_context(db, host_id=monitor.host_id, monitor_id=monitor.id)
+
     if monitor.action_type == "webhook":
         webhook = (
             db.get(WebhookEndpoint, monitor.action_webhook_id)
@@ -86,29 +89,58 @@ def _trigger_monitor_action(db: Session, monitor: HostMonitor, detail: str) -> N
             else None
         )
         if webhook and webhook.is_active:
-            try:
-                send_webhook_to_endpoint(
-                    webhook,
-                    "monitor_failed",
-                    subject,
-                    details={
-                        "monitor_id": monitor.id,
-                        "host_id": monitor.host_id,
-                        "ip_address": ip_address,
-                        "hostname": hostname,
-                        "monitor_type": monitor.monitor_type,
-                        "port": monitor.port,
-                        "path": monitor.path,
-                        "consecutive_failures": monitor.consecutive_failures,
-                        "failure_threshold": monitor.failure_threshold,
-                        "error": detail,
-                    },
-                )
+            if maintenance["in_maintenance"] and maintenance["suppress_notifications"]:
                 action_result["webhook"] = webhook.name
                 action_result["ok"] = True
-            except Exception as exc:
-                action_result["ok"] = False
-                action_result["error"] = str(exc)[:300]
+                action_result["skipped"] = True
+                action_result["reason"] = "maintenance"
+                action_result["suppressed_maintenance"] = True
+                action_result["maintenance_window_ids"] = maintenance["window_ids"]
+                _log_action(
+                    db,
+                    action="monitor.webhook_suppressed_maintenance",
+                    monitor=monitor,
+                    description=(
+                        f"Webhook '{webhook.name}' soppresso da finestra di manutenzione "
+                        f"per monitor #{monitor.id} su {ip_address}"
+                    ),
+                    metadata={
+                        "monitor_id": monitor.id,
+                        "host_id": monitor.host_id,
+                        "webhook_id": webhook.id,
+                        "webhook_name": webhook.name,
+                        "suppressed_maintenance": True,
+                        "window_ids": maintenance["window_ids"],
+                    },
+                )
+            else:
+                try:
+                    send_webhook_to_endpoint(
+                        webhook,
+                        "monitor_failed",
+                        subject,
+                        details={
+                            "monitor_id": monitor.id,
+                            "host_id": monitor.host_id,
+                            "ip_address": ip_address,
+                            "hostname": hostname,
+                            "monitor_type": monitor.monitor_type,
+                            "port": monitor.port,
+                            "path": monitor.path,
+                            "consecutive_failures": monitor.consecutive_failures,
+                            "failure_threshold": monitor.failure_threshold,
+                            "error": detail,
+                            "maintenance": {
+                                "in_maintenance": bool(maintenance["in_maintenance"]),
+                                "window_ids": maintenance["window_ids"],
+                            },
+                        },
+                    )
+                    action_result["webhook"] = webhook.name
+                    action_result["ok"] = True
+                except Exception as exc:
+                    action_result["ok"] = False
+                    action_result["error"] = str(exc)[:300]
         else:
             action_result["ok"] = False
             action_result["error"] = "Webhook non trovato o non attivo"
@@ -189,8 +221,15 @@ def _trigger_monitor_action(db: Session, monitor: HostMonitor, detail: str) -> N
                     emit_event_log=True,
                 )
                 action_result["notification"] = channel.name
-                action_result["ok"] = bool(result.get("ok"))
-                action_result["error"] = result.get("error")
+                if result.get("suppressed_maintenance"):
+                    action_result["ok"] = True
+                    action_result["skipped"] = True
+                    action_result["reason"] = "maintenance"
+                    action_result["suppressed_maintenance"] = True
+                    action_result["maintenance_window_ids"] = result.get("window_ids", [])
+                else:
+                    action_result["ok"] = bool(result.get("ok"))
+                    action_result["error"] = result.get("error")
                 action_result["delivery_mode_requested"] = delivery_mode
                 if delivery_fallback:
                     action_result["delivery_mode_fallback"] = "realtime"

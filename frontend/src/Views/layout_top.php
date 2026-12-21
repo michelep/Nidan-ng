@@ -57,6 +57,9 @@ if ($canReadFeature('intel')) {
 if ($canReadFeature('changes')) {
     $navItems['changes'] = 'Change Management';
 }
+if ($canReadFeature('maintenance')) {
+    $navItems['maintenance'] = 'Finestre di Manutenzione';
+}
 if ($canReadFeature('reports')) {
     $navItems['reports'] = 'Report Esecutivi';
 }
@@ -92,6 +95,7 @@ $navIcons = [
     'monitoring'      => 'fa-heart-pulse',
     'intel'           => 'fa-database',
     'changes'         => 'fa-code-branch',
+    'maintenance'     => 'fa-wrench',
     'reports'         => 'fa-file-pdf',
     'contacts_groups' => 'fa-address-book',
     'webhooks'        => 'fa-plug',
@@ -174,7 +178,14 @@ $langItParams['lang'] = 'it';
             <span><?= htmlspecialchars((string)$myAcl['username'], ENT_QUOTES, 'UTF-8') ?></span>
           </a>
           <?php if (!empty($myAcl['groups']) && is_array($myAcl['groups'])): ?>
-            <span class="muted">Gruppi: <?= htmlspecialchars(implode(', ', array_map('strval', $myAcl['groups'])), ENT_QUOTES, 'UTF-8') ?></span>
+            <?php
+              $groupsText = implode(', ', array_map('strval', $myAcl['groups']));
+              $groupsLabel = \Nidan\I18n\LangTools::t('Gruppi:');
+            ?>
+            <span class="muted topbar-groups" title="<?= htmlspecialchars($groupsLabel . ' ' . $groupsText, ENT_QUOTES, 'UTF-8') ?>">
+              <span><?= htmlspecialchars($groupsLabel, ENT_QUOTES, 'UTF-8') ?></span>
+              <span class="topbar-groups-list"><?= htmlspecialchars($groupsText, ENT_QUOTES, 'UTF-8') ?></span>
+            </span>
           <?php endif; ?>
           <a class="btn btn-sm" href="?logout=1">Esci</a>
         <?php endif; ?>

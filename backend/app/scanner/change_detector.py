@@ -11,13 +11,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.events import emit_event
 from app.models.models import Host, Port, PortHistory
+from app.scanner.banner_sanitizer import sanitize_banner, sanitize_label
 from app.scanner.daemon_fingerprinter import fingerprint_banner
 
 
 def _banner_hash(banner: str | None) -> str | None:
-    if not banner:
+    safe = sanitize_banner(banner)
+    if not safe:
         return None
-    return hashlib.sha256(banner.encode("utf-8", errors="replace")).hexdigest()
+    return hashlib.sha256(safe.encode("utf-8", errors="replace")).hexdigest()
 
 
 def _emit_event(
@@ -149,11 +151,14 @@ def handle_open_service(
     override_service_name: str | None = None,
     override_daemon_name: str | None = None,
     override_daemon_version: str | None = None,
+    state: str = "open",
 ) -> Port:
-    fp = fingerprint_banner(banner, port_number, protocol)
-    service_name = override_service_name or fp.service_name
-    daemon_name = override_daemon_name or fp.daemon_name
-    daemon_version = override_daemon_version or fp.daemon_version
+    safe_banner = sanitize_banner(banner)
+    safe_state = state if state in ("open", "closed", "filtered", "open_filtered") else "open"
+    fp = fingerprint_banner(safe_banner, port_number, protocol)
+    service_name = sanitize_label(override_service_name, 120) or fp.service_name
+    daemon_name = sanitize_label(override_daemon_name, 120) or fp.daemon_name
+    daemon_version = sanitize_label(override_daemon_version, 100) or fp.daemon_version
 
     port_obj = db.scalar(
         select(Port).where(
@@ -168,11 +173,11 @@ def handle_open_service(
             host_id=host.id,
             port_number=port_number,
             protocol=protocol,
-            state="open",
+            state=safe_state,
             service_name=service_name,
             daemon_name=daemon_name,
             daemon_version=daemon_version,
-            banner_raw=banner,
+            banner_raw=safe_banner,
         )
         db.add(port_obj)
         db.flush()
@@ -185,11 +190,11 @@ def handle_open_service(
             port_number=port_number,
             protocol=protocol,
             event_type="opened",
-            state="open",
+            state=safe_state,
             service_name=service_name,
             daemon_name=daemon_name,
             daemon_version=daemon_version,
-            banner_raw=banner,
+            banner_raw=safe_banner,
         )
         _emit_event(
             db,
@@ -205,32 +210,35 @@ def handle_open_service(
                 "service_name": service_name,
                 "daemon_name": daemon_name,
                 "daemon_version": daemon_version,
-                "banner": banner,
+                "banner": safe_banner,
+                "state": safe_state,
             },
         )
         return port_obj
 
-    was_closed = port_obj.state != "open"
+    old_state = port_obj.state
+    was_closed = old_state != "open"
     old_daemon = port_obj.daemon_name
     old_version = port_obj.daemon_version
     old_banner_hash = _banner_hash(port_obj.banner_raw)
-    new_banner_hash = _banner_hash(banner)
+    new_banner_hash = _banner_hash(safe_banner)
 
     daemon_changed = (
         (daemon_name and daemon_name != old_daemon)
         or (daemon_version and daemon_version != old_version)
     )
     banner_changed = bool(new_banner_hash and new_banner_hash != old_banner_hash)
+    state_changed = safe_state != old_state
 
-    port_obj.state = "open"
+    port_obj.state = safe_state
     if service_name:
         port_obj.service_name = service_name
     if daemon_name:
         port_obj.daemon_name = daemon_name
     if daemon_version:
         port_obj.daemon_version = daemon_version
-    if banner:
-        port_obj.banner_raw = banner
+    if safe_banner:
+        port_obj.banner_raw = safe_banner
     db.flush()
 
     if was_closed:
@@ -242,7 +250,7 @@ def handle_open_service(
             port_number=port_number,
             protocol=protocol,
             event_type="opened",
-            state="open",
+            state=port_obj.state,
             service_name=port_obj.service_name,
             daemon_name=port_obj.daemon_name,
             daemon_version=port_obj.daemon_version,
@@ -264,8 +272,12 @@ def handle_open_service(
                 "daemon_version": port_obj.daemon_version,
             },
         )
-    elif daemon_changed or banner_changed:
-        hist_type = "daemon_changed" if daemon_changed else "banner_changed"
+    elif daemon_changed or banner_changed or state_changed:
+        hist_type = (
+            "daemon_changed"
+            if daemon_changed
+            else ("banner_changed" if banner_changed else "observed")
+        )
         _record_port_history(
             db,
             host=host,
@@ -274,7 +286,7 @@ def handle_open_service(
             port_number=port_number,
             protocol=protocol,
             event_type=hist_type,
-            state="open",
+            state=port_obj.state,
             service_name=port_obj.service_name,
             daemon_name=port_obj.daemon_name,
             daemon_version=port_obj.daemon_version,
@@ -296,6 +308,8 @@ def handle_open_service(
                 "old_version": old_version,
                 "new_version": port_obj.daemon_version,
                 "banner_changed": banner_changed,
+                "old_state": old_state,
+                "new_state": port_obj.state,
             },
         )
 
@@ -317,7 +331,7 @@ def handle_closed_services_for_host(
     existing_open_ports = db.scalars(
         select(Port).where(
             Port.host_id == host.id,
-            Port.state == "open",
+            Port.state.in_(("open", "open_filtered")),
             Port.protocol.in_(list(checked_protocols)),
         )
     ).all()

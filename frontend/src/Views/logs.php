@@ -5,79 +5,140 @@ declare(strict_types=1);
 $filterAction = trim((string)($_GET['log_action'] ?? ''));
 $filterUser = trim((string)($_GET['log_user'] ?? ''));
 $filterEntity = trim((string)($_GET['log_entity'] ?? ''));
+$perPage = 25;
+$currentPage = max(1, (int)($_GET['pg'] ?? 1));
+$t = static fn(string $text, array $params = []): string => \Nidan\I18n\LangTools::t($text, $params);
+$esc = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
 
-$params = ['limit=250'];
-if ($filterAction !== '') {
-    $params[] = 'action=' . urlencode($filterAction);
-}
-if ($filterUser !== '') {
-    $params[] = 'username=' . urlencode($filterUser);
-}
-if ($filterEntity !== '') {
-    $params[] = 'entity_type=' . urlencode($filterEntity);
+$buildEndpoint = static function (int $page) use ($filterAction, $filterUser, $filterEntity, $perPage): string {
+    $params = [
+        'limit' => $perPage,
+        'offset' => max(0, ($page - 1) * $perPage),
+    ];
+    if ($filterAction !== '') {
+        $params['action'] = $filterAction;
+    }
+    if ($filterUser !== '') {
+        $params['username'] = $filterUser;
+    }
+    if ($filterEntity !== '') {
+        $params['entity_type'] = $filterEntity;
+    }
+    return 'logs/paged?' . http_build_query($params);
+};
+
+$fetchPage = static function (int $page) use ($api, $buildEndpoint): array {
+    $res = $api->request('GET', $buildEndpoint($page));
+    if (!empty($res['ok']) && is_array($res['data'])) {
+        return [
+            'items' => is_array($res['data']['items'] ?? null) ? $res['data']['items'] : [],
+            'total' => (int)($res['data']['total'] ?? 0),
+        ];
+    }
+    return ['items' => [], 'total' => 0];
+};
+
+$result = $fetchPage($currentPage);
+$logs = $result['items'];
+$total = $result['total'];
+$totalPages = max(1, (int)ceil($total / $perPage));
+if ($currentPage > $totalPages) {
+    $currentPage = $totalPages;
+    $result = $fetchPage($currentPage);
+    $logs = $result['items'];
+    $total = $result['total'];
+    $totalPages = max(1, (int)ceil($total / $perPage));
 }
 
-$endpoint = 'logs' . ($params ? '?' . implode('&', $params) : '');
-$res = $api->request('GET', $endpoint);
-$logs = ($res['ok'] && is_array($res['data'])) ? $res['data'] : [];
+$buildUrl = static function (array $overrides = []) use ($filterAction, $filterUser, $filterEntity): string {
+    $params = ['page' => 'logs'];
+    if ($filterAction !== '') {
+        $params['log_action'] = $filterAction;
+    }
+    if ($filterUser !== '') {
+        $params['log_user'] = $filterUser;
+    }
+    if ($filterEntity !== '') {
+        $params['log_entity'] = $filterEntity;
+    }
+    $params = array_merge($params, $overrides);
+    $params = array_filter($params, static fn($value): bool => $value !== null && $value !== '');
+    return '?' . http_build_query($params);
+};
 ?>
 <div class="card">
-  <h2>Log delle Azioni</h2>
-  <p class="muted">Registro cronologico delle operazioni eseguite sulla piattaforma.</p>
+  <h2><?= $esc($t('Log delle Azioni')) ?></h2>
+  <p class="muted"><?= $esc($t('Registro cronologico delle operazioni eseguite sulla piattaforma.')) ?></p>
 
   <form method="get" class="grid-2" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end;">
     <input type="hidden" name="page" value="logs">
-    <label>Azione
-      <input type="text" name="log_action" value="<?= htmlspecialchars($filterAction, ENT_QUOTES, 'UTF-8') ?>" placeholder="es. network.create">
+    <label><?= $esc($t('Azione')) ?>
+      <input type="text" name="log_action" value="<?= $esc($filterAction) ?>" placeholder="<?= $esc($t('es. network.create')) ?>">
     </label>
-    <label>Utente
-      <input type="text" name="log_user" value="<?= htmlspecialchars($filterUser, ENT_QUOTES, 'UTF-8') ?>" placeholder="es. admin">
+    <label><?= $esc($t('Utente')) ?>
+      <input type="text" name="log_user" value="<?= $esc($filterUser) ?>" placeholder="<?= $esc($t('es. admin')) ?>">
     </label>
-    <label>Entità
-      <input type="text" name="log_entity" value="<?= htmlspecialchars($filterEntity, ENT_QUOTES, 'UTF-8') ?>" placeholder="es. network, schedule">
+    <label><?= $esc($t('Entità')) ?>
+      <input type="text" name="log_entity" value="<?= $esc($filterEntity) ?>" placeholder="<?= $esc($t('es. network, schedule')) ?>">
     </label>
     <div style="margin-bottom: 12px; display: flex; gap: 8px;">
-      <button type="submit" class="btn btn-primary">Filtra</button>
-      <a href="?page=logs" class="btn">Reset</a>
+      <button type="submit" class="btn btn-primary"><?= $esc($t('Filtra')) ?></button>
+      <a href="?page=logs" class="btn"><?= $esc($t('Reset')) ?></a>
     </div>
   </form>
 
   <table>
     <thead>
       <tr>
-        <th>Data / Ora</th>
-        <th>Utente</th>
-        <th>Azione</th>
-        <th>Entità</th>
-        <th>Descrizione</th>
-        <th>IP Origine</th>
+        <th><?= $esc($t('Data / Ora')) ?></th>
+        <th><?= $esc($t('Utente')) ?></th>
+        <th><?= $esc($t('Azione')) ?></th>
+        <th><?= $esc($t('Entità')) ?></th>
+        <th><?= $esc($t('Descrizione')) ?></th>
+        <th><?= $esc($t('IP Origine')) ?></th>
       </tr>
     </thead>
     <tbody>
       <?php foreach ($logs as $row): ?>
         <tr>
-          <td><?= htmlspecialchars((string)($row['created_at'] ?? ''), ENT_QUOTES, 'UTF-8') ?></td>
-          <td><strong><?= htmlspecialchars((string)($row['username'] ?? 'sistema'), ENT_QUOTES, 'UTF-8') ?></strong></td>
-          <td><span class="badge"><?= htmlspecialchars((string)($row['action'] ?? ''), ENT_QUOTES, 'UTF-8') ?></span></td>
+          <td><?= $esc((string)($row['created_at'] ?? '')) ?></td>
+          <td><strong><?= $esc((string)($row['username'] ?? 'sistema')) ?></strong></td>
+          <td><span class="badge"><?= $esc((string)($row['action'] ?? '')) ?></span></td>
           <td>
             <?php if (!empty($row['entity_type'])): ?>
-              <code><?= htmlspecialchars((string)$row['entity_type'] . (!empty($row['entity_id']) ? '#' . $row['entity_id'] : ''), ENT_QUOTES, 'UTF-8') ?></code>
+              <code><?= $esc((string)$row['entity_type'] . (!empty($row['entity_id']) ? '#' . $row['entity_id'] : '')) ?></code>
             <?php else: ?>
               <span class="muted">-</span>
             <?php endif; ?>
           </td>
           <td>
-            <?= htmlspecialchars((string)($row['description'] ?? ''), ENT_QUOTES, 'UTF-8') ?>
+            <?= $esc((string)($row['description'] ?? '')) ?>
             <?php if (!empty($row['metadata_json']) && is_array($row['metadata_json'])): ?>
-              <div class="muted"><code><?= htmlspecialchars(json_encode($row['metadata_json'], JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?></code></div>
+              <div class="muted"><code><?= $esc(json_encode($row['metadata_json'], JSON_UNESCAPED_UNICODE)) ?></code></div>
             <?php endif; ?>
           </td>
-          <td><code><?= htmlspecialchars((string)($row['ip_address'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></code></td>
+          <td><code><?= $esc((string)($row['ip_address'] ?? '-')) ?></code></td>
         </tr>
       <?php endforeach; ?>
       <?php if (!$logs): ?>
-        <tr><td colspan="6" class="muted">Nessun log trovato per i filtri selezionati.</td></tr>
+        <tr><td colspan="6" class="muted"><?= $esc($t('Nessun log trovato per i filtri selezionati.')) ?></td></tr>
       <?php endif; ?>
     </tbody>
   </table>
+
+  <div class="pagination">
+    <span class="muted"><?= $esc($t('Pagina {page} di {pages} — {total} log', ['page' => $currentPage, 'pages' => $totalPages, 'total' => $total])) ?></span>
+    <?php if ($currentPage > 1): ?>
+      <a class="btn btn-sm" href="<?= $esc($buildUrl(['pg' => $currentPage - 1])) ?>"><?= $esc($t('‹ Prec')) ?></a>
+    <?php endif; ?>
+    <?php $startPage = max(1, $currentPage - 2); $endPage = min($totalPages, $currentPage + 2); ?>
+    <?php for ($p = $startPage; $p <= $endPage; $p++): ?>
+      <a class="btn btn-sm <?= $p === $currentPage ? 'btn-primary' : '' ?>"
+         href="<?= $esc($buildUrl(['pg' => $p])) ?>"
+         <?= $p === $currentPage ? 'aria-current="page"' : '' ?>><?= $p ?></a>
+    <?php endfor; ?>
+    <?php if ($currentPage < $totalPages): ?>
+      <a class="btn btn-sm" href="<?= $esc($buildUrl(['pg' => $currentPage + 1])) ?>"><?= $esc($t('Succ ›')) ?></a>
+    <?php endif; ?>
+  </div>
 </div>

@@ -17,13 +17,14 @@ Cosa fa questo codice:
   trigger di sincronizzazione/enrichment e audit log (`ActionLog`).
 """
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import case, delete, func, or_, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.acl import require_acl
 from app.core.ack_policy import (
@@ -41,6 +42,13 @@ from app.core.config import settings
 from app.core.crypto import encrypt_secret, has_secret
 from app.core.database import get_db
 from app.core.events import emit_event
+from app.core.maintenance import (
+    actionable_suppression_condition,
+    active_windows,
+    maintenance_context,
+    maintenance_host_map,
+    serialize_window,
+)
 from app.core.security import get_current_user
 from app.enrichments.loader import run_enrichments_for_host
 from app.intel.feed_sync import sync_cve_cwe_once
@@ -50,6 +58,7 @@ from app.models.models import (
     ChangeHostLink,
     ChangeRequest,
     Contact,
+    CveAffectedTechnology,
     CveEntry,
     CweEntry,
     Host,
@@ -80,10 +89,14 @@ from app.models.models import (
     Vulnerability,
     WebhookEndpoint,
     host_tags_table,
+    scan_agent_networks_table,
 )
 from app.notifications.sender import send_notification
+from app.scanner.banner_sanitizer import banner_payload, sanitize_label
+from app.scanner.fingerprint_diagnostics import analyze_host_ports
 from app.scanner.job_timeout import expire_stale_scan_jobs
 from app.scanner.scheduler_worker import compute_next_run as compute_scan_next_run
+from app.scanner.scheduler_worker import is_valid_cron
 from app.schemas.schemas import TechnologyTrackUpdate
 
 router = APIRouter(prefix="/api/v1", tags=["nidan"])
@@ -117,6 +130,15 @@ def log_action(
             ip_address=client_ip,
         )
     )
+
+
+def _agent_network_ids(db: Session, agent_id: int) -> list[int]:
+    rows = db.scalars(
+        select(scan_agent_networks_table.c.network_id)
+        .where(scan_agent_networks_table.c.agent_id == agent_id)
+        .order_by(scan_agent_networks_table.c.network_id.asc())
+    ).all()
+    return [int(value) for value in rows]
 
 
 # ============================================================================
@@ -388,6 +410,12 @@ def _dashboard_event_count(
         conditions.append(NetworkChangeEvent.acknowledged.is_(acknowledged))
     if requires_ack is not None:
         conditions.append(NetworkChangeEvent.requires_ack.is_(requires_ack))
+    if requires_ack is True:
+        suppression = actionable_suppression_condition(db, NetworkChangeEvent)
+        if suppression is True:
+            return 0
+        if suppression is not None:
+            conditions.append(func.coalesce(suppression, False).is_(False))
     if since is not None:
         conditions.append(NetworkChangeEvent.detected_at >= since)
     if site_id is not None:
@@ -478,7 +506,13 @@ def dashboard_summary(
         ScanAgent.is_active.is_(True), ScanAgent.status == "online"
     )
     if network_id is not None:
-        agents_stmt = agents_stmt.where(ScanAgent.network_id == network_id)
+        agents_stmt = agents_stmt.where(
+            ScanAgent.id.in_(
+                select(scan_agent_networks_table.c.agent_id).where(
+                    scan_agent_networks_table.c.network_id == network_id
+                )
+            )
+        )
     online_agents = db.scalar(agents_stmt) or 0
 
     last_host_scan_stmt = select(func.max(Host.last_scanned_at))
@@ -520,6 +554,7 @@ def dashboard_summary(
         _dashboard_host_scope(critical_vuln_stmt, site_id, network_id)
     ) or 0
 
+    maintenance_items = [serialize_window(window) for window in active_windows(db)]
     denominator = max(int(hosts_up), 1)
     host_component = (
         risk_counts["critical"] * 10.0
@@ -557,6 +592,8 @@ def dashboard_summary(
         "warning_hosts": risk_counts["warning"],
         "critical_vulnerabilities": int(critical_vulnerabilities),
         "risk_score": risk_score,
+        "maintenance_active_count": len(maintenance_items),
+        "maintenance_windows": maintenance_items,
     }
 
 
@@ -573,8 +610,11 @@ def dashboard_charts(
 
     active_stmt = _dashboard_host_scope(select(Host).where(Host.status == "up"), site_id, network_id)
     active_hosts = db.scalars(active_stmt.order_by(Host.ip_address.asc())).all()
-    active_ips = [
-        {
+    active_maintenance = maintenance_host_map(db, [h.id for h in active_hosts])
+    active_ips = []
+    for h in active_hosts:
+        maint = active_maintenance.get(h.id)
+        item = {
             "id": h.id,
             "ip_address": h.ip_address,
             "hostname": h.hostname,
@@ -585,9 +625,10 @@ def dashboard_charts(
             "device_role": h.device_role,
             "last_seen_at": _as_utc_aware(h.last_seen_at) if h.last_seen_at is not None else None,
             "last_scanned_at": _as_utc_aware(h.last_scanned_at) if h.last_scanned_at is not None else None,
+            "in_maintenance": bool(maint),
+            "maintenance_windows": maint.get("windows", []) if maint else [],
         }
-        for h in active_hosts
-    ]
+        active_ips.append(item)
 
     status_stmt = _dashboard_host_scope(select(Host.status, func.count(Host.id)), site_id, network_id)
     status_rows = db.execute(status_stmt.group_by(Host.status)).all()
@@ -1011,18 +1052,42 @@ def acknowledge_event(
 # ============================================================================
 
 @router.get("/networks", dependencies=[Depends(require_acl("networks", "read"))])
-def list_networks(db: Session = Depends(get_db)):
-    rows = db.scalars(select(ScanNetwork).order_by(ScanNetwork.name.asc())).all()
-    next_runs = dict(
-        db.execute(
-            select(ScanSchedule.network_id, func.min(ScanSchedule.next_run_at))
-            .where(
-                ScanSchedule.is_enabled.is_(True),
-                ScanSchedule.next_run_at.is_not(None),
+def list_networks(
+    q: str | None = Query(default=None, max_length=200),
+    site_id: int | None = Query(default=None, ge=1),
+    limit: int | None = Query(default=None, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    stmt = select(ScanNetwork)
+    if q is not None and q.strip():
+        like = f"%{q.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(ScanNetwork.name).like(like),
+                func.lower(ScanNetwork.cidr).like(like),
             )
-            .group_by(ScanSchedule.network_id)
-        ).all()
-    )
+        )
+    if site_id is not None:
+        stmt = stmt.where(ScanNetwork.site_id == site_id)
+    stmt = stmt.order_by(ScanNetwork.name.asc(), ScanNetwork.id.asc())
+    if limit is not None:
+        stmt = stmt.limit(limit).offset(offset)
+    rows = db.scalars(stmt).all()
+    network_ids = [n.id for n in rows]
+    next_runs = {}
+    if network_ids:
+        next_runs = dict(
+            db.execute(
+                select(ScanSchedule.network_id, func.min(ScanSchedule.next_run_at))
+                .where(
+                    ScanSchedule.network_id.in_(network_ids),
+                    ScanSchedule.is_enabled.is_(True),
+                    ScanSchedule.next_run_at.is_not(None),
+                )
+                .group_by(ScanSchedule.network_id)
+            ).all()
+        )
     return [
         {
             "id": n.id,
@@ -1201,22 +1266,157 @@ def delete_network(
 # Pianificazioni Scansioni
 # ============================================================================
 
+def _normalize_port_spec(raw: str | None, label: str) -> str:
+    clean = str(raw or "").strip()
+    if not clean:
+        return ""
+    intervals: list[tuple[int, int]] = []
+    invalid: list[str] = []
+    for token in re.split(r"[\s,]+", clean):
+        if not token:
+            continue
+        match = re.match(r"^(\d{1,5})(?:-(\d{1,5}))?$", token)
+        if not match:
+            invalid.append(token)
+            continue
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) is not None else start
+        if start < 1 or end < 1 or start > 65535 or end > 65535 or start > end:
+            invalid.append(token)
+            continue
+        intervals.append((start, end))
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Porte {label} non valide: {', '.join(invalid)}",
+        )
+    if not intervals:
+        return ""
+    intervals.sort()
+    merged: list[tuple[int, int]] = [intervals[0]]
+    for start, end in intervals[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end + 1:
+            merged[-1] = (last_start, max(last_end, end))
+        else:
+            merged.append((start, end))
+    return ",".join(
+        str(start) if start == end else f"{start}-{end}"
+        for start, end in merged
+    )
+
+
+def _validate_schedule_timing(
+    schedule_type: str,
+    interval_minutes: int | None,
+    cron_expr: str | None,
+) -> tuple[int | None, str | None]:
+    if schedule_type == "interval":
+        if interval_minutes is None or interval_minutes < 1 or interval_minutes > 10080:
+            raise HTTPException(
+                status_code=400,
+                detail="Intervallo pianificazione non valido (1-10080 minuti)",
+            )
+        return int(interval_minutes), None
+    if schedule_type == "cron":
+        expression = str(cron_expr or "").strip()
+        if not expression:
+            raise HTTPException(
+                status_code=400,
+                detail="Espressione cron obbligatoria per pianificazioni cron",
+            )
+        if not is_valid_cron(expression):
+            raise HTTPException(status_code=400, detail="Espressione cron non valida")
+        return None, expression
+    return None, None
+
+
+@router.get("/schedules/preview", dependencies=[Depends(require_acl("schedules", "read"))])
+def preview_schedule(
+    schedule_type: str = Query(default="interval"),
+    interval_minutes: int | None = Query(default=None),
+    cron_expr: str | None = Query(default=None, max_length=100),
+    is_enabled: bool = Query(default=True),
+):
+    if schedule_type not in ("manual", "interval", "cron"):
+        raise HTTPException(status_code=400, detail="Tipo tempistica non valido")
+    normalized_interval, normalized_cron = _validate_schedule_timing(
+        schedule_type, interval_minutes, cron_expr
+    )
+    next_run_at = None
+    if is_enabled:
+        next_run_at = compute_scan_next_run(
+            {
+                "id": 0,
+                "schedule_type": schedule_type,
+                "interval_minutes": normalized_interval,
+                "cron_expr": normalized_cron,
+            },
+            datetime.now(timezone.utc),
+        )
+    return {
+        "schedule_type": schedule_type,
+        "interval_minutes": normalized_interval,
+        "cron_expr": normalized_cron,
+        "next_run_at": next_run_at,
+    }
+
+
 @router.get("/schedules", dependencies=[Depends(require_acl("schedules", "read"))])
 def list_schedules(db: Session = Depends(get_db)):
     rows = db.execute(
         text(
             """
             SELECT s.id, s.network_id, n.name AS network_name, n.cidr AS network_cidr,
+                   n.site_id AS network_site_id, st.name AS network_site_name,
                    s.name, s.scan_type, s.scan_mode, s.tcp_ports_spec, s.udp_ports_spec,
                    s.timeout_seconds, s.concurrency, s.schedule_type, s.interval_minutes,
                    s.cron_expr, s.is_enabled, s.last_run_at, s.next_run_at
             FROM scan_schedules s
             JOIN scan_networks n ON n.id = s.network_id
+            LEFT JOIN sites st ON st.id = n.site_id
             ORDER BY s.id DESC
             """
         )
     ).mappings().all()
-    return [dict(r) for r in rows]
+    network_ids = sorted({int(row["network_id"]) for row in rows if row.get("network_id")})
+    agent_map: dict[int, dict[str, Any]] = {}
+    if network_ids:
+        agent_rows = db.execute(
+            select(
+                scan_agent_networks_table.c.network_id,
+                ScanAgent.name,
+                ScanAgent.zone_label,
+                ScanAgent.snmp_profile_id,
+            )
+            .join(ScanAgent, ScanAgent.id == scan_agent_networks_table.c.agent_id)
+            .where(
+                ScanAgent.is_active.is_(True),
+                scan_agent_networks_table.c.network_id.in_(network_ids),
+            )
+            .order_by(ScanAgent.name.asc())
+        ).all()
+        for network_id, name, zone_label, snmp_profile_id in agent_rows:
+            bucket = agent_map.setdefault(
+                int(network_id),
+                {"names": [], "has_snmp_agent": False, "has_active_agent": True},
+            )
+            label = str(name or "")
+            if zone_label:
+                label = f"{label} [{zone_label}]"
+            if label and label not in bucket["names"]:
+                bucket["names"].append(label)
+            if snmp_profile_id is not None:
+                bucket["has_snmp_agent"] = True
+    out = []
+    for row in rows:
+        item = dict(row)
+        bucket = agent_map.get(int(item.get("network_id") or 0), {})
+        item["network_agents"] = ", ".join(bucket.get("names", []))
+        item["network_has_active_agent"] = bool(bucket.get("has_active_agent"))
+        item["network_has_snmp_agent"] = bool(bucket.get("has_snmp_agent"))
+        out.append(item)
+    return out
 
 
 @router.post("/schedules", status_code=201)
@@ -1230,25 +1430,35 @@ def create_schedule(
     if not net:
         raise HTTPException(status_code=404, detail="Rete di scansione non trovata")
 
-    now = datetime.now(timezone.utc)
-    next_run = (
-        now + timedelta(minutes=payload.interval_minutes)
-        if payload.schedule_type == "interval" and payload.interval_minutes
-        else None
+    tcp_ports_spec = _normalize_port_spec(payload.tcp_ports_spec, "TCP")
+    udp_ports_spec = _normalize_port_spec(payload.udp_ports_spec, "UDP")
+    interval_minutes, cron_expr = _validate_schedule_timing(
+        payload.schedule_type, payload.interval_minutes, payload.cron_expr
     )
+    next_run = None
+    if payload.is_enabled:
+        next_run = compute_scan_next_run(
+            {
+                "id": 0,
+                "schedule_type": payload.schedule_type,
+                "interval_minutes": interval_minutes,
+                "cron_expr": cron_expr,
+            },
+            datetime.now(timezone.utc),
+        )
 
     sched = ScanSchedule(
         network_id=payload.network_id,
         name=payload.name.strip(),
         scan_type=payload.scan_type,
         scan_mode=payload.scan_mode,
-        tcp_ports_spec=payload.tcp_ports_spec.strip(),
-        udp_ports_spec=payload.udp_ports_spec.strip(),
+        tcp_ports_spec=tcp_ports_spec,
+        udp_ports_spec=udp_ports_spec,
         timeout_seconds=payload.timeout_seconds,
         concurrency=payload.concurrency,
         schedule_type=payload.schedule_type,
-        interval_minutes=payload.interval_minutes,
-        cron_expr=payload.cron_expr.strip() if payload.cron_expr else None,
+        interval_minutes=interval_minutes,
+        cron_expr=cron_expr,
         is_enabled=payload.is_enabled,
         next_run_at=next_run,
         created_by=current_user.id,
@@ -1322,20 +1532,38 @@ def update_schedule(
     if "scan_mode" in fields_set and payload.scan_mode is not None:
         sched.scan_mode = payload.scan_mode
     if "tcp_ports_spec" in fields_set and payload.tcp_ports_spec is not None:
-        sched.tcp_ports_spec = payload.tcp_ports_spec.strip()
+        sched.tcp_ports_spec = _normalize_port_spec(payload.tcp_ports_spec, "TCP")
     if "udp_ports_spec" in fields_set and payload.udp_ports_spec is not None:
-        sched.udp_ports_spec = payload.udp_ports_spec.strip()
+        sched.udp_ports_spec = _normalize_port_spec(payload.udp_ports_spec, "UDP")
     if "timeout_seconds" in fields_set and payload.timeout_seconds is not None:
         sched.timeout_seconds = payload.timeout_seconds
     if "concurrency" in fields_set and payload.concurrency is not None:
         sched.concurrency = payload.concurrency
-    if "schedule_type" in fields_set and payload.schedule_type is not None:
-        sched.schedule_type = payload.schedule_type
-    if "interval_minutes" in fields_set:
-        sched.interval_minutes = payload.interval_minutes
-    if "cron_expr" in fields_set:
-        clean_cron = payload.cron_expr.strip() if payload.cron_expr else ""
-        sched.cron_expr = clean_cron if clean_cron else None
+    timing_fields_changed = any(
+        key in fields_set for key in ("schedule_type", "interval_minutes", "cron_expr")
+    )
+    if timing_fields_changed:
+        next_type = (
+            payload.schedule_type
+            if "schedule_type" in fields_set and payload.schedule_type is not None
+            else sched.schedule_type
+        )
+        next_interval = (
+            payload.interval_minutes
+            if "interval_minutes" in fields_set
+            else sched.interval_minutes
+        )
+        next_cron = (
+            payload.cron_expr
+            if "cron_expr" in fields_set
+            else sched.cron_expr
+        )
+        normalized_interval, normalized_cron = _validate_schedule_timing(
+            next_type, next_interval, next_cron
+        )
+        sched.schedule_type = next_type
+        sched.interval_minutes = normalized_interval
+        sched.cron_expr = normalized_cron
     if "is_enabled" in fields_set and payload.is_enabled is not None:
         sched.is_enabled = payload.is_enabled
 
@@ -1426,7 +1654,11 @@ def run_schedule_now(
 
     assigned_agent = db.scalar(
         select(ScanAgent)
-        .where(ScanAgent.network_id == row["network_id"], ScanAgent.is_active.is_(True))
+        .join(scan_agent_networks_table, scan_agent_networks_table.c.agent_id == ScanAgent.id)
+        .where(
+            scan_agent_networks_table.c.network_id == row["network_id"],
+            ScanAgent.is_active.is_(True),
+        )
         .order_by(ScanAgent.id.asc())
     )
     if not assigned_agent:
@@ -1561,11 +1793,17 @@ def create_scan(
         if not assigned_agent.is_active:
             raise HTTPException(status_code=400, detail="Agente non attivo")
         if resolved_network_id is None:
-            resolved_network_id = assigned_agent.network_id
+            agent_network_ids = _agent_network_ids(db, assigned_agent.id)
+            if len(agent_network_ids) == 1:
+                resolved_network_id = agent_network_ids[0]
     elif resolved_network_id is not None:
         assigned_agent = db.scalar(
             select(ScanAgent)
-            .where(ScanAgent.network_id == resolved_network_id, ScanAgent.is_active.is_(True))
+            .join(scan_agent_networks_table, scan_agent_networks_table.c.agent_id == ScanAgent.id)
+            .where(
+                scan_agent_networks_table.c.network_id == resolved_network_id,
+                ScanAgent.is_active.is_(True),
+            )
             .order_by(ScanAgent.id.asc())
         )
         if not assigned_agent:
@@ -1617,6 +1855,54 @@ def create_scan(
 # ============================================================================
 # Nodi di Rete (Hosts), Porte, Tag e Assegnazioni
 # ============================================================================
+
+def _serialize_port_for_api(port_obj: Port, diagnostic: dict[str, Any] | None = None) -> dict[str, Any]:
+    banner = banner_payload(port_obj.banner_raw)
+    diag = diagnostic or {"has_warning": False, "severity": None, "codes": []}
+    return {
+        "id": port_obj.id,
+        "port_number": port_obj.port_number,
+        "protocol": port_obj.protocol,
+        "state": port_obj.state,
+        "service_name": sanitize_label(port_obj.service_name, 120),
+        "daemon_name": sanitize_label(port_obj.daemon_name, 120),
+        "daemon_version": sanitize_label(port_obj.daemon_version, 100),
+        "banner_raw": banner["banner_raw"],
+        "banner_kind": banner["banner_kind"],
+        "banner_preview": banner["banner_preview"],
+        "banner_hex_preview": banner["banner_hex_preview"],
+        "banner_binary_size": banner["banner_binary_size"],
+        "banner_truncated": banner["banner_truncated"],
+        "fingerprint_diagnostic": diag,
+        "fingerprint_warning": bool(diag.get("has_warning")),
+        "first_seen_at": port_obj.first_seen_at,
+        "last_seen_at": port_obj.last_seen_at,
+    }
+
+
+def _serialize_port_history_for_api(ph: PortHistory) -> dict[str, Any]:
+    banner = banner_payload(ph.banner_raw)
+    return {
+        "id": ph.id,
+        "port_id": ph.port_id,
+        "scan_job_id": ph.scan_job_id,
+        "port_number": ph.port_number,
+        "protocol": ph.protocol,
+        "event_type": ph.event_type,
+        "state": ph.state,
+        "service_name": sanitize_label(ph.service_name, 120),
+        "daemon_name": sanitize_label(ph.daemon_name, 120),
+        "daemon_version": sanitize_label(ph.daemon_version, 100),
+        "banner_hash": ph.banner_hash,
+        "banner_raw": banner["banner_raw"],
+        "banner_kind": banner["banner_kind"],
+        "banner_preview": banner["banner_preview"],
+        "banner_hex_preview": banner["banner_hex_preview"],
+        "banner_binary_size": banner["banner_binary_size"],
+        "banner_truncated": banner["banner_truncated"],
+        "observed_at": ph.observed_at,
+    }
+
 
 @router.get("/hosts", dependencies=[Depends(require_acl("hosts", "read"))])
 def list_hosts(
@@ -1693,6 +1979,8 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
         .limit(100)
     ).all()
 
+    maintenance = maintenance_context(db, host_id=host.id)
+    sorted_ports = sorted(host.ports, key=lambda item: (item.protocol, item.port_number))
     return {
         "id": host.id,
         "ip_address": host.ip_address,
@@ -1707,6 +1995,8 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
         "first_seen_at": host.first_seen_at,
         "last_seen_at": host.last_seen_at,
         "last_scanned_at": host.last_scanned_at,
+        "in_maintenance": bool(maintenance["in_maintenance"]),
+        "maintenance": maintenance,
         "tags": [{"id": t.id, "name": t.name, "color": t.color} for t in host.tags],
         "notes": [
             {
@@ -1719,30 +2009,14 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
             for n in notes
         ],
         "ports": [
-            {
-                "id": p.id,
-                "port_number": p.port_number,
-                "protocol": p.protocol,
-                "state": p.state,
-                "service_name": p.service_name,
-                "daemon_name": p.daemon_name,
-                "daemon_version": p.daemon_version,
-                "banner_raw": p.banner_raw,
-                "last_seen_at": p.last_seen_at,
-            }
-            for p in sorted(host.ports, key=lambda item: (item.protocol, item.port_number))
+            _serialize_port_for_api(port_item, diagnostic)
+            for port_item, diagnostic in zip(
+                sorted_ports,
+                analyze_host_ports(sorted_ports),
+            )
         ],
         "port_history": [
-            {
-                "id": ph.id,
-                "port_number": ph.port_number,
-                "protocol": ph.protocol,
-                "event_type": ph.event_type,
-                "state": ph.state,
-                "daemon_name": ph.daemon_name,
-                "daemon_version": ph.daemon_version,
-                "observed_at": ph.observed_at,
-            }
+            _serialize_port_history_for_api(ph)
             for ph in history
         ],
         "assignments": [
@@ -1880,20 +2154,10 @@ def list_host_ports(host_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Host non trovato")
 
     ports = sorted(host.ports, key=lambda item: (item.protocol, item.port_number))
+    diagnostics = analyze_host_ports(ports)
     return [
-        {
-            "id": p.id,
-            "port_number": p.port_number,
-            "protocol": p.protocol,
-            "state": p.state,
-            "service_name": p.service_name,
-            "daemon_name": p.daemon_name,
-            "daemon_version": p.daemon_version,
-            "banner_raw": p.banner_raw,
-            "first_seen_at": p.first_seen_at,
-            "last_seen_at": p.last_seen_at,
-        }
-        for p in ports
+        _serialize_port_for_api(p, diag)
+        for p, diag in zip(ports, diagnostics)
     ]
 
 
@@ -1913,24 +2177,7 @@ def list_host_port_history(
         .order_by(PortHistory.observed_at.desc(), PortHistory.id.desc())
         .limit(limit)
     ).all()
-    return [
-        {
-            "id": ph.id,
-            "port_id": ph.port_id,
-            "scan_job_id": ph.scan_job_id,
-            "port_number": ph.port_number,
-            "protocol": ph.protocol,
-            "event_type": ph.event_type,
-            "state": ph.state,
-            "service_name": ph.service_name,
-            "daemon_name": ph.daemon_name,
-            "daemon_version": ph.daemon_version,
-            "banner_hash": ph.banner_hash,
-            "banner_raw": ph.banner_raw,
-            "observed_at": ph.observed_at,
-        }
-        for ph in rows
-    ]
+    return [_serialize_port_history_for_api(ph) for ph in rows]
 
 
 @router.get("/hosts/{host_id}/ports/history/paged", dependencies=[Depends(require_acl("hosts", "read"))])
@@ -1955,24 +2202,7 @@ def list_host_port_history_paged(
         .limit(limit)
     ).all()
     return {
-        "items": [
-            {
-                "id": ph.id,
-                "port_id": ph.port_id,
-                "scan_job_id": ph.scan_job_id,
-                "port_number": ph.port_number,
-                "protocol": ph.protocol,
-                "event_type": ph.event_type,
-                "state": ph.state,
-                "service_name": ph.service_name,
-                "daemon_name": ph.daemon_name,
-                "daemon_version": ph.daemon_version,
-                "banner_hash": ph.banner_hash,
-                "banner_raw": ph.banner_raw,
-                "observed_at": ph.observed_at,
-            }
-            for ph in rows
-        ],
+        "items": [_serialize_port_history_for_api(ph) for ph in rows],
         "total": int(total),
         "limit": limit,
         "offset": offset,
@@ -2280,8 +2510,8 @@ def service_hosts(service_name: str, db: Session = Depends(get_db)):
                 "port_number": port.port_number,
                 "protocol": port.protocol,
                 "state": port.state,
-                "daemon_name": port.daemon_name,
-                "daemon_version": port.daemon_version,
+                "daemon_name": sanitize_label(port.daemon_name, 120),
+                "daemon_version": sanitize_label(port.daemon_version, 100),
             }
         )
 
@@ -2337,8 +2567,8 @@ def service_hosts_paged(
                     "port_number": port.port_number,
                     "protocol": port.protocol,
                     "state": port.state,
-                    "daemon_name": port.daemon_name,
-                    "daemon_version": port.daemon_version,
+                    "daemon_name": sanitize_label(port.daemon_name, 120),
+                    "daemon_version": sanitize_label(port.daemon_version, 100),
                 }
             )
 
@@ -2758,6 +2988,192 @@ def verify_change_host_drift(
 # Threat Intel (CVE / CWE / KEV / Technologies) & Sync
 # ============================================================================
 
+_CVE_SEVERITIES = ("none", "low", "medium", "high", "critical")
+_CVE_SORT_COLUMNS = {
+    "cvss_v3": CveEntry.cvss_v3_score,
+    "severity": CveEntry.severity,
+    "published": CveEntry.published_at,
+    "published_at": CveEntry.published_at,
+    "modified": CveEntry.modified_at,
+    "modified_at": CveEntry.modified_at,
+    "updated": CveEntry.updated_at,
+    "updated_at": CveEntry.updated_at,
+}
+
+
+def _serialize_cve_entry(
+    cve: CveEntry,
+    technology_map: dict[int, Technology] | None = None,
+) -> dict[str, Any]:
+    raw = cve.raw_json if isinstance(cve.raw_json, dict) else {}
+    kev_info = raw.get("kev") if isinstance(raw.get("kev"), dict) else {}
+    affected_techs = []
+    for link in cve.affected_technologies or []:
+        tech = (technology_map or {}).get(int(link.technology_id))
+        affected_techs.append(
+            {
+                "technology_id": int(link.technology_id),
+                "name": tech.name if tech else f"Technology #{link.technology_id}",
+                "vendor": tech.vendor if tech else None,
+                "category": tech.category if tech else None,
+                "is_vulnerable": bool(link.is_vulnerable),
+                "version_start_including": link.version_start_including,
+                "version_start_excluding": link.version_start_excluding,
+                "version_end_including": link.version_end_including,
+                "version_end_excluding": link.version_end_excluding,
+            }
+        )
+    return {
+        "id": cve.id,
+        "cve_id": cve.cve_id,
+        "summary": cve.summary,
+        "cvss_v3_score": float(cve.cvss_v3_score) if cve.cvss_v3_score is not None else None,
+        "cvss_v4_score": float(cve.cvss_v4_score) if cve.cvss_v4_score is not None else None,
+        "severity": cve.severity,
+        "published_at": cve.published_at,
+        "modified_at": cve.modified_at,
+        "updated_at": cve.updated_at,
+        "source_feed": cve.source_feed,
+        "is_kev": bool(cve.is_kev),
+        "kev_due_date": cve.kev_due_date,
+        "kev_ransomware": cve.kev_ransomware,
+        "kev": {
+            "vendor_project": kev_info.get("vendorProject"),
+            "product": kev_info.get("product"),
+            "vulnerability_name": kev_info.get("vulnerabilityName"),
+            "date_added": kev_info.get("dateAdded"),
+            "required_action": kev_info.get("requiredAction"),
+            "due_date": kev_info.get("dueDate") or (cve.kev_due_date.date().isoformat() if cve.kev_due_date else None),
+            "known_ransomware_campaign_use": kev_info.get("knownRansomwareCampaignUse") or cve.kev_ransomware,
+        } if cve.is_kev or kev_info else None,
+        "cwes": [
+            {"cwe_id": w.cwe_id, "name": w.name, "url": w.url}
+            for w in sorted(cve.cwes, key=lambda item: item.cwe_id)
+        ],
+        "affected_technologies": affected_techs,
+    }
+
+
+def _cve_filters(
+    db: Session,
+    q: str | None,
+    severity: str | None,
+    kev_only: bool,
+    technology_id: int | None,
+    cwe: str | None,
+) -> list[Any]:
+    filters: list[Any] = []
+    if q and q.strip():
+        like = f"%{q.strip().lower()}%"
+        filters.append(
+            or_(
+                func.lower(CveEntry.cve_id).like(like),
+                func.lower(CveEntry.summary).like(like),
+                CveEntry.cwes.any(
+                    or_(
+                        func.lower(CweEntry.cwe_id).like(like),
+                        func.lower(CweEntry.name).like(like),
+                    )
+                ),
+            )
+        )
+    if severity and severity.strip():
+        clean_severity = severity.strip().lower()
+        if clean_severity not in _CVE_SEVERITIES:
+            raise HTTPException(status_code=400, detail="Severità CVE non valida")
+        filters.append(CveEntry.severity == clean_severity)
+    if kev_only:
+        filters.append(CveEntry.is_kev.is_(True))
+    if technology_id is not None:
+        filters.append(
+            CveEntry.affected_technologies.any(
+                CveAffectedTechnology.technology_id == technology_id
+            )
+        )
+    if cwe and cwe.strip():
+        clean_cwe = cwe.strip().upper()
+        filters.append(CveEntry.cwes.any(CweEntry.cwe_id == clean_cwe))
+    return filters
+
+
+@router.get("/intel/cves/paged", dependencies=[Depends(require_acl("intel", "read"))])
+def list_cves_paged(
+    q: str | None = Query(default=None, max_length=200),
+    severity: str | None = Query(default=None, max_length=16),
+    kev_only: bool = Query(default=False),
+    technology_id: int | None = Query(default=None, ge=1),
+    cwe: str | None = Query(default=None, max_length=32),
+    sort: str = Query(default="modified_at"),
+    dir: str = Query(default="desc", pattern="^(asc|desc)$"),
+    limit: int = Query(default=25, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    filters = _cve_filters(db, q, severity, kev_only, technology_id, cwe)
+    total_stmt = select(func.count(CveEntry.id))
+    if filters:
+        total_stmt = total_stmt.where(*filters)
+    total = int(db.scalar(total_stmt) or 0)
+
+    sort_key = (sort or "modified_at").strip().lower()
+    if sort_key not in _CVE_SORT_COLUMNS:
+        sort_key = "modified_at"
+    descending = dir == "desc"
+    if sort_key == "severity":
+        severity_rank = case(
+            (CveEntry.severity == "critical", 4),
+            (CveEntry.severity == "high", 3),
+            (CveEntry.severity == "medium", 2),
+            (CveEntry.severity == "low", 1),
+            else_=0,
+        )
+        order_expr = severity_rank.desc() if descending else severity_rank.asc()
+    else:
+        column = _CVE_SORT_COLUMNS[sort_key]
+        order_expr = column.desc() if descending else column.asc()
+
+    stmt = (
+        select(CveEntry)
+        .options(
+            selectinload(CveEntry.cwes),
+            selectinload(CveEntry.affected_technologies),
+        )
+    )
+    if filters:
+        stmt = stmt.where(*filters)
+    rows = db.scalars(
+        stmt.order_by(order_expr, CveEntry.id.desc()).offset(offset).limit(limit)
+    ).unique().all()
+    tech_ids = {
+        int(link.technology_id)
+        for cve in rows
+        for link in (cve.affected_technologies or [])
+    }
+    technology_map = {
+        tech.id: tech
+        for tech in (
+            db.scalars(select(Technology).where(Technology.id.in_(tech_ids))).all()
+            if tech_ids
+            else []
+        )
+    }
+    return {
+        "items": [_serialize_cve_entry(cve, technology_map) for cve in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "sort": sort_key,
+        "dir": dir,
+        "filters": {
+            "q": q or "",
+            "severity": severity or "",
+            "kev_only": bool(kev_only),
+            "technology_id": technology_id,
+            "cwe": cwe or "",
+        },
+    }
+
+
 @router.get("/intel/cves", dependencies=[Depends(require_acl("intel", "read"))])
 def list_cves(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
     rows = db.scalars(
@@ -2771,8 +3187,12 @@ def list_cves(limit: int = Query(default=100, ge=1, le=500), db: Session = Depen
             "cvss_v3_score": float(c.cvss_v3_score) if c.cvss_v3_score is not None else None,
             "cvss_v4_score": float(c.cvss_v4_score) if c.cvss_v4_score is not None else None,
             "severity": c.severity,
+            "published_at": c.published_at,
             "source_feed": c.source_feed,
             "modified_at": c.modified_at,
+            "is_kev": bool(c.is_kev),
+            "kev_due_date": c.kev_due_date,
+            "kev_ransomware": c.kev_ransomware,
             "cwes": [w.cwe_id for w in c.cwes],
         }
         for c in rows
@@ -2804,6 +3224,25 @@ def list_technologies(db: Session = Depends(get_db)):
             ).group_by(HostTechnology.technology_id)
         ).all()
     )
+    affected_counts = dict(
+        db.execute(
+            select(
+                CveAffectedTechnology.technology_id,
+                func.count(func.distinct(CveAffectedTechnology.cve_id)),
+            ).group_by(CveAffectedTechnology.technology_id)
+        ).all()
+    )
+    kev_counts = dict(
+        db.execute(
+            select(
+                CveAffectedTechnology.technology_id,
+                func.count(func.distinct(CveAffectedTechnology.cve_id)),
+            )
+            .join(CveEntry, CveEntry.cve_id == CveAffectedTechnology.cve_id)
+            .where(CveEntry.is_kev.is_(True))
+            .group_by(CveAffectedTechnology.technology_id)
+        ).all()
+    )
     return [
         {
             "id": t.id,
@@ -2813,9 +3252,68 @@ def list_technologies(db: Session = Depends(get_db)):
             "cpe_prefix": t.cpe_prefix,
             "is_tracked": bool(t.is_tracked),
             "hosts_count": int(host_counts.get(t.id, 0)),
+            "affected_cves_count": int(affected_counts.get(t.id, 0)),
+            "kev_cves_count": int(kev_counts.get(t.id, 0)),
+            "has_cve_mapping": int(affected_counts.get(t.id, 0)) > 0,
         }
         for t in rows
     ]
+
+
+@router.get(
+    "/intel/technologies/{tech_id}/hosts",
+    dependencies=[Depends(require_acl("intel", "read"))],
+)
+def list_technology_hosts(tech_id: int, db: Session = Depends(get_db)):
+    tech = db.get(Technology, tech_id)
+    if tech is None:
+        raise HTTPException(status_code=404, detail="Tecnologia non trovata")
+    rows = db.execute(
+        select(HostTechnology, Host, Port)
+        .join(Host, Host.id == HostTechnology.host_id)
+        .outerjoin(Port, Port.id == HostTechnology.port_id)
+        .where(HostTechnology.technology_id == tech_id)
+        .order_by(Host.ip_address.asc(), HostTechnology.id.asc())
+    ).all()
+    host_map: dict[int, dict[str, Any]] = {}
+    for ht, host, port in rows:
+        entry = host_map.get(host.id)
+        if entry is None:
+            entry = {
+                "host_id": host.id,
+                "ip_address": host.ip_address,
+                "hostname": host.hostname,
+                "status": host.status,
+                "criticality": host.criticality,
+                "risk_level": host.risk_level,
+                "detected_versions": [],
+                "ports": [],
+                "sources": [],
+                "last_seen_at": ht.last_seen_at,
+            }
+            host_map[host.id] = entry
+        if ht.detected_version and ht.detected_version not in entry["detected_versions"]:
+            entry["detected_versions"].append(ht.detected_version)
+        if port is not None:
+            port_label = f"{str(port.protocol).upper()}/{port.port_number}"
+            if port_label not in entry["ports"]:
+                entry["ports"].append(port_label)
+        if ht.source and ht.source not in entry["sources"]:
+            entry["sources"].append(str(ht.source))
+        if ht.last_seen_at and (entry["last_seen_at"] is None or ht.last_seen_at > entry["last_seen_at"]):
+            entry["last_seen_at"] = ht.last_seen_at
+    hosts = list(host_map.values())
+    return {
+        "technology": {
+            "id": tech.id,
+            "name": tech.name,
+            "vendor": tech.vendor,
+            "category": tech.category,
+            "is_tracked": bool(tech.is_tracked),
+        },
+        "hosts": hosts,
+        "total": len(hosts),
+    }
 
 
 @router.patch("/intel/technologies/{tech_id}")
@@ -2929,6 +3427,36 @@ def trigger_intel_sync(
 # Audit & Action Logs
 # ============================================================================
 
+def _serialize_action_log(r: ActionLog) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "user_id": r.user_id,
+        "username": r.username,
+        "action": r.action,
+        "entity_type": r.entity_type,
+        "entity_id": r.entity_id,
+        "description": r.description,
+        "metadata_json": r.metadata_json,
+        "ip_address": r.ip_address,
+        "created_at": r.created_at,
+    }
+
+
+def _action_log_filters(
+    action: str | None,
+    username: str | None,
+    entity_type: str | None,
+) -> list[Any]:
+    filters: list[Any] = []
+    if action:
+        filters.append(ActionLog.action == action.strip())
+    if username:
+        filters.append(ActionLog.username == username.strip())
+    if entity_type:
+        filters.append(ActionLog.entity_type == entity_type.strip())
+    return filters
+
+
 @router.get("/logs", dependencies=[Depends(require_acl("logs", "read"))])
 def list_action_logs(
     action: str | None = Query(default=None),
@@ -2937,30 +3465,44 @@ def list_action_logs(
     limit: int = Query(default=250, ge=1, le=1000),
     db: Session = Depends(get_db),
 ):
+    filters = _action_log_filters(action, username, entity_type)
     stmt = select(ActionLog)
-    if action:
-        stmt = stmt.where(ActionLog.action == action.strip())
-    if username:
-        stmt = stmt.where(ActionLog.username == username.strip())
-    if entity_type:
-        stmt = stmt.where(ActionLog.entity_type == entity_type.strip())
+    if filters:
+        stmt = stmt.where(*filters)
+    rows = db.scalars(
+        stmt.order_by(ActionLog.created_at.desc(), ActionLog.id.desc()).limit(limit)
+    ).all()
+    return [_serialize_action_log(r) for r in rows]
 
-    rows = db.scalars(stmt.order_by(ActionLog.created_at.desc(), ActionLog.id.desc()).limit(limit)).all()
-    return [
-        {
-            "id": r.id,
-            "user_id": r.user_id,
-            "username": r.username,
-            "action": r.action,
-            "entity_type": r.entity_type,
-            "entity_id": r.entity_id,
-            "description": r.description,
-            "metadata_json": r.metadata_json,
-            "ip_address": r.ip_address,
-            "created_at": r.created_at,
-        }
-        for r in rows
-    ]
+
+@router.get("/logs/paged", dependencies=[Depends(require_acl("logs", "read"))])
+def list_action_logs_paged(
+    action: str | None = Query(default=None),
+    username: str | None = Query(default=None),
+    entity_type: str | None = Query(default=None),
+    limit: int = Query(default=25, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    filters = _action_log_filters(action, username, entity_type)
+    total_stmt = select(func.count(ActionLog.id))
+    if filters:
+        total_stmt = total_stmt.where(*filters)
+    total = int(db.scalar(total_stmt) or 0)
+    stmt = select(ActionLog)
+    if filters:
+        stmt = stmt.where(*filters)
+    rows = db.scalars(
+        stmt.order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    return {
+        "items": [_serialize_action_log(r) for r in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/me/permissions")
