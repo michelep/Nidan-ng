@@ -17,6 +17,8 @@ Cosa fa questo codice:
   trigger di sincronizzazione/enrichment e audit log (`ActionLog`).
 """
 
+import json
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -58,6 +60,8 @@ from app.models.models import (
     ChangeHostLink,
     ChangeRequest,
     Contact,
+    ContactGroup,
+    ContactGroupMember,
     CveAffectedTechnology,
     CveEntry,
     CweEntry,
@@ -68,6 +72,7 @@ from app.models.models import (
     HostNote,
     HostTechnology,
     HostVulnerability,
+    MaintenanceWindow,
     MonitorCheck,
     NetworkChangeEvent,
     NotificationChannel,
@@ -94,6 +99,7 @@ from app.models.models import (
 from app.notifications.sender import send_notification
 from app.scanner.banner_sanitizer import banner_payload, sanitize_label
 from app.scanner.fingerprint_diagnostics import analyze_host_ports
+from app.scanner.host_identity import resolve_hostname
 from app.scanner.job_timeout import expire_stale_scan_jobs
 from app.scanner.scheduler_worker import compute_next_run as compute_scan_next_run
 from app.scanner.scheduler_worker import is_valid_cron
@@ -275,6 +281,16 @@ class ContactCreateIn(BaseModel):
     email: str = Field(..., min_length=4, max_length=255)
     notes: str | None = None
     user_id: int | None = None
+
+
+class ContactUpdateIn(BaseModel):
+    first_name: str | None = Field(default=None, min_length=1, max_length=120)
+    last_name: str | None = Field(default=None, min_length=1, max_length=120)
+    tax_code: str | None = Field(default=None, min_length=11, max_length=16)
+    email: str | None = Field(default=None, min_length=4, max_length=255)
+    notes: str | None = None
+    is_active: bool | None = None
+    group_ids: list[int] | None = None
 
 
 class GroupCreateIn(BaseModel):
@@ -1729,28 +1745,51 @@ def run_schedule_now(
 # Scansioni & Job
 # ============================================================================
 
+def _serialize_scan_job(j: ScanJob) -> dict[str, Any]:
+    return {
+        "id": j.id,
+        "network_id": j.network_id,
+        "schedule_id": j.schedule_id,
+        "agent_id": j.agent_id,
+        "agent_name": j.agent_name,
+        "targets": j.targets,
+        "scan_type": j.scan_type,
+        "scan_mode": j.scan_mode,
+        "status": j.status,
+        "started_at": j.started_at,
+        "finished_at": j.finished_at,
+        "error_message": j.error_message,
+        "created_at": j.created_at,
+    }
+
+
 @router.get("/scans", dependencies=[Depends(require_acl("networks", "read"))])
 def list_scans(limit: int = Query(default=50, ge=1, le=200), db: Session = Depends(get_db)):
     expire_stale_scan_jobs(db)
     jobs = db.scalars(select(ScanJob).order_by(ScanJob.created_at.desc(), ScanJob.id.desc()).limit(limit)).all()
-    return [
-        {
-            "id": j.id,
-            "network_id": j.network_id,
-            "schedule_id": j.schedule_id,
-            "agent_id": j.agent_id,
-            "agent_name": j.agent_name,
-            "targets": j.targets,
-            "scan_type": j.scan_type,
-            "scan_mode": j.scan_mode,
-            "status": j.status,
-            "started_at": j.started_at,
-            "finished_at": j.finished_at,
-            "error_message": j.error_message,
-            "created_at": j.created_at,
-        }
-        for j in jobs
-    ]
+    return [_serialize_scan_job(j) for j in jobs]
+
+
+@router.get("/scans/paged", dependencies=[Depends(require_acl("networks", "read"))])
+def list_scans_paged(
+    limit: int = Query(default=15, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    expire_stale_scan_jobs(db)
+    total = db.scalar(select(func.count(ScanJob.id))) or 0
+    jobs = db.scalars(
+        select(ScanJob)
+        .order_by(ScanJob.created_at.desc(), ScanJob.id.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    return {
+        "items": [_serialize_scan_job(j) for j in jobs],
+        "total": int(total),
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/scans/{job_id}", dependencies=[Depends(require_acl("networks", "read"))])
@@ -1925,6 +1964,15 @@ def list_hosts(
             raise HTTPException(status_code=400, detail="Stato host non valido")
         stmt = stmt.where(Host.status == clean_status)
     hosts = db.scalars(stmt.order_by(Host.ip_address.asc())).all()
+    resolved_any = False
+    for host_row in hosts:
+        if not (host_row.hostname or "").strip():
+            resolved = resolve_hostname(host_row.ip_address)
+            if resolved:
+                host_row.hostname = resolved
+                resolved_any = True
+    if resolved_any:
+        db.commit()
     out = []
     for h in hosts:
         open_ports_count = sum(1 for p in h.ports if p.state == "open")
@@ -1979,8 +2027,145 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
         .limit(100)
     ).all()
 
+    if not (host.hostname or "").strip():
+        resolved_hostname = resolve_hostname(host.ip_address)
+        if resolved_hostname:
+            host.hostname = resolved_hostname
+            db.commit()
+            db.refresh(host)
     maintenance = maintenance_context(db, host_id=host.id)
     sorted_ports = sorted(host.ports, key=lambda item: (item.protocol, item.port_number))
+    site = db.get(Site, host.site_id) if host.site_id else None
+    network = db.get(ScanNetwork, host.network_id) if host.network_id else None
+    agent_row = None
+    if host.network_id is not None:
+        agent_row = db.execute(
+            select(ScanAgent.id, ScanAgent.name)
+            .join(scan_agent_networks_table, scan_agent_networks_table.c.agent_id == ScanAgent.id)
+            .where(
+                scan_agent_networks_table.c.network_id == host.network_id,
+                ScanAgent.is_active.is_(True),
+            )
+            .order_by(
+                case((ScanAgent.status == "online", 0), (ScanAgent.status == "busy", 1), else_=2),
+                ScanAgent.id.asc(),
+            )
+            .limit(1)
+        ).first()
+    recent_events = db.scalars(
+        select(NetworkChangeEvent)
+        .where(NetworkChangeEvent.host_id == host.id)
+        .order_by(NetworkChangeEvent.detected_at.desc(), NetworkChangeEvent.id.desc())
+        .limit(30)
+    ).all()
+    linked_change_ids = {
+        int(value)
+        for value in db.scalars(
+            select(ChangeHostLink.change_id).where(ChangeHostLink.host_id == host.id)
+        ).all()
+        if value is not None
+    }
+    maintenance_scope_conditions: list[Any] = [MaintenanceWindow.scope_type == "global"]
+    maintenance_scope_conditions.append(
+        (MaintenanceWindow.scope_type == "host") & (MaintenanceWindow.scope_id == host.id)
+    )
+    if host.network_id is not None:
+        maintenance_scope_conditions.append(
+            (MaintenanceWindow.scope_type == "network")
+            & (MaintenanceWindow.scope_id == host.network_id)
+        )
+    if host.site_id is not None:
+        maintenance_scope_conditions.append(
+            (MaintenanceWindow.scope_type == "site")
+            & (MaintenanceWindow.scope_id == host.site_id)
+        )
+    if linked_change_ids:
+        maintenance_scope_conditions.append(
+            or_(
+                MaintenanceWindow.change_request_id.in_(linked_change_ids),
+                (MaintenanceWindow.scope_type == "change_request")
+                & MaintenanceWindow.scope_id.in_(linked_change_ids),
+            )
+        )
+    maintenance_windows = db.scalars(
+        select(MaintenanceWindow)
+        .where(or_(*maintenance_scope_conditions))
+        .order_by(MaintenanceWindow.starts_at.desc(), MaintenanceWindow.id.desc())
+        .limit(20)
+    ).all()
+    host_cve_ids = {
+        str(hv.vulnerability.cve_id)
+        for hv in host.vulnerabilities
+        if hv.vulnerability is not None and hv.vulnerability.cve_id
+    }
+    cve_map = {
+        cve.cve_id: cve
+        for cve in (
+            db.scalars(select(CveEntry).where(CveEntry.cve_id.in_(host_cve_ids))).all()
+            if host_cve_ids
+            else []
+        )
+    }
+    snmp_diag_rows = db.scalars(
+        select(ActionLog)
+        .where(
+            ActionLog.action == "host.snmp_diagnostic",
+            ActionLog.entity_type == "host",
+            ActionLog.entity_id == str(host.id),
+        )
+        .order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
+        .limit(20)
+    ).all()
+    snmp_diagnostics: list[dict[str, Any]] = []
+    for diag_row in snmp_diag_rows:
+        diag_meta = diag_row.metadata_json
+        if isinstance(diag_meta, str):
+            try:
+                diag_meta = json.loads(diag_meta)
+            except Exception:
+                diag_meta = {}
+        if not isinstance(diag_meta, dict):
+            diag_meta = {}
+        snmp_diagnostics.append(
+            {
+                "id": diag_row.id,
+                "status": str(diag_meta.get("status") or "unknown"),
+                "error": (str(diag_meta.get("error") or "")[:300] or None),
+                "profile_name": (str(diag_meta.get("profile_name") or "")[:150] or None),
+                "observed_at": diag_meta.get("observed_at"),
+                "created_at": diag_row.created_at,
+            }
+        )
+    open_ports_count = sum(1 for p in sorted_ports if p.state == "open")
+    open_filtered_ports_count = sum(1 for p in sorted_ports if p.state == "open_filtered")
+    open_vulns_count = sum(1 for hv in host.vulnerabilities if hv.status == "open")
+    assignment_user_ids = {int(a.user_id) for a in host.assignments if a.user_id is not None}
+    assignment_contact_ids = {int(a.contact_id) for a in host.assignments if a.contact_id is not None}
+    assignment_group_ids = {int(a.group_id) for a in host.assignments if a.group_id is not None}
+    assignment_users = {
+        u.id: u
+        for u in (
+            db.scalars(select(User).where(User.id.in_(assignment_user_ids))).all()
+            if assignment_user_ids
+            else []
+        )
+    }
+    assignment_contacts = {
+        c.id: c
+        for c in (
+            db.scalars(select(Contact).where(Contact.id.in_(assignment_contact_ids))).all()
+            if assignment_contact_ids
+            else []
+        )
+    }
+    assignment_groups = {
+        g.id: g
+        for g in (
+            db.scalars(select(UserGroup).where(UserGroup.id.in_(assignment_group_ids))).all()
+            if assignment_group_ids
+            else []
+        )
+    }
     return {
         "id": host.id,
         "ip_address": host.ip_address,
@@ -1995,8 +2180,40 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
         "first_seen_at": host.first_seen_at,
         "last_seen_at": host.last_seen_at,
         "last_scanned_at": host.last_scanned_at,
+        "site_id": host.site_id,
+        "site_name": site.name if site else None,
+        "network_id": host.network_id,
+        "network_name": network.name if network else None,
+        "network_cidr": network.cidr if network else None,
+        "agent_id": int(agent_row[0]) if agent_row is not None else None,
+        "agent_name": str(agent_row[1]) if agent_row is not None else None,
+        "open_ports_count": open_ports_count,
+        "open_filtered_ports_count": open_filtered_ports_count,
+        "open_vulnerabilities_count": open_vulns_count,
         "in_maintenance": bool(maintenance["in_maintenance"]),
         "maintenance": maintenance,
+        "maintenance_windows": [serialize_window(window) for window in maintenance_windows],
+        "events": [
+            _serialize_network_event(event, host.criticality)
+            for event in recent_events
+        ],
+        "snmp_diagnostics": snmp_diagnostics,
+        "ingest": {
+            "first_seen_at": host.first_seen_at,
+            "last_seen_at": host.last_seen_at,
+            "last_scanned_at": host.last_scanned_at,
+            "mac_address": host.mac_address,
+            "fingerprint": host.fingerprint,
+            "os_guess": host.os_guess,
+            "device_role": host.device_role,
+            "site_id": host.site_id,
+            "site_name": site.name if site else None,
+            "network_id": host.network_id,
+            "network_name": network.name if network else None,
+            "network_cidr": network.cidr if network else None,
+            "agent_id": int(agent_row[0]) if agent_row is not None else None,
+            "agent_name": str(agent_row[1]) if agent_row is not None else None,
+        },
         "tags": [{"id": t.id, "name": t.name, "color": t.color} for t in host.tags],
         "notes": [
             {
@@ -2024,10 +2241,20 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
                 "id": a.id,
                 "assignment_kind": a.assignment_kind,
                 "user_id": a.user_id,
+                "user_name": assignment_users[a.user_id].username if a.user_id in assignment_users else None,
+                "user_email": assignment_users[a.user_id].email if a.user_id in assignment_users else None,
                 "contact_id": a.contact_id,
+                "contact_name": (
+                    f"{assignment_contacts[a.contact_id].first_name} {assignment_contacts[a.contact_id].last_name}".strip()
+                    if a.contact_id in assignment_contacts
+                    else None
+                ),
+                "contact_email": assignment_contacts[a.contact_id].email if a.contact_id in assignment_contacts else None,
                 "group_id": a.group_id,
+                "group_name": assignment_groups[a.group_id].name if a.group_id in assignment_groups else None,
                 "responsibility": a.responsibility,
                 "notes": a.notes,
+                "assigned_at": a.assigned_at,
             }
             for a in host.assignments
         ],
@@ -2050,10 +2277,23 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
                 "cve_id": hv.vulnerability.cve_id if hv.vulnerability else None,
                 "title": hv.vulnerability.title if hv.vulnerability else None,
                 "severity": hv.vulnerability.severity if hv.vulnerability else None,
+                "cvss_score": float(hv.vulnerability.cvss_score)
+                if hv.vulnerability and hv.vulnerability.cvss_score is not None
+                else None,
+                "source": hv.source,
                 "status": hv.status,
                 "evidence": hv.evidence,
                 "notes": hv.notes,
                 "last_seen_at": hv.last_seen_at,
+                "is_kev": bool(cve_map[hv.vulnerability.cve_id].is_kev)
+                if hv.vulnerability and hv.vulnerability.cve_id in cve_map
+                else False,
+                "kev_due_date": cve_map[hv.vulnerability.cve_id].kev_due_date
+                if hv.vulnerability and hv.vulnerability.cve_id in cve_map
+                else None,
+                "kev_ransomware": cve_map[hv.vulnerability.cve_id].kev_ransomware
+                if hv.vulnerability and hv.vulnerability.cve_id in cve_map
+                else None,
             }
             for hv in host.vulnerabilities
         ],
@@ -2220,6 +2460,19 @@ def list_host_vulnerabilities(host_id: int, db: Session = Depends(get_db)):
         .where(HostVulnerability.host_id == host.id)
         .order_by(HostVulnerability.last_seen_at.desc(), HostVulnerability.id.desc())
     ).all()
+    cve_ids = {
+        str(hv.vulnerability.cve_id)
+        for hv in rows
+        if hv.vulnerability is not None and hv.vulnerability.cve_id
+    }
+    cve_map = {
+        cve.cve_id: cve
+        for cve in (
+            db.scalars(select(CveEntry).where(CveEntry.cve_id.in_(cve_ids))).all()
+            if cve_ids
+            else []
+        )
+    }
     return [
         {
             "id": hv.id,
@@ -2240,6 +2493,15 @@ def list_host_vulnerabilities(host_id: int, db: Session = Depends(get_db)):
             "first_detected_at": hv.first_detected_at,
             "last_seen_at": hv.last_seen_at,
             "resolved_at": hv.resolved_at,
+            "is_kev": bool(cve_map[hv.vulnerability.cve_id].is_kev)
+            if hv.vulnerability and hv.vulnerability.cve_id in cve_map
+            else False,
+            "kev_due_date": cve_map[hv.vulnerability.cve_id].kev_due_date
+            if hv.vulnerability and hv.vulnerability.cve_id in cve_map
+            else None,
+            "kev_ransomware": cve_map[hv.vulnerability.cve_id].kev_ransomware
+            if hv.vulnerability and hv.vulnerability.cve_id in cve_map
+            else None,
         }
         for hv in rows
     ]
@@ -2341,6 +2603,7 @@ def delete_host(
         summary=f"Host rimosso dall'inventario: {ip_address}",
         details={"host_id": host_id, "hostname": hostname},
     )
+    db.execute(delete(NotificationHistory).where(NotificationHistory.host_id == host_id))
     db.delete(host)
     log_action(
         db,
@@ -2604,6 +2867,12 @@ def service_hosts_paged(
 @router.get("/contacts", dependencies=[Depends(require_acl("contacts_groups", "read"))])
 def list_contacts(db: Session = Depends(get_db)):
     rows = db.scalars(select(Contact).order_by(Contact.last_name.asc(), Contact.first_name.asc())).all()
+    memberships = db.scalars(
+        select(ContactGroupMember).where(ContactGroupMember.contact_id.is_not(None))
+    ).all()
+    group_map: dict[int, list[int]] = {}
+    for member in memberships:
+        group_map.setdefault(int(member.contact_id), []).append(int(member.group_id))
     return [
         {
             "id": c.id,
@@ -2614,6 +2883,7 @@ def list_contacts(db: Session = Depends(get_db)):
             "email": c.email,
             "notes": c.notes,
             "is_active": bool(c.is_active),
+            "group_ids": sorted(group_map.get(c.id, [])),
         }
         for c in rows
     ]
@@ -2656,31 +2926,140 @@ def create_contact(
     return {"id": c.id, "first_name": c.first_name, "last_name": c.last_name, "tax_code": c.tax_code}
 
 
-@router.get("/groups", dependencies=[Depends(require_acl("contacts_groups", "read"))])
+@router.patch("/contacts/{contact_id}")
+def update_contact(
+    contact_id: int,
+    payload: ContactUpdateIn,
+    request: Request,
+    current_user: User = Depends(require_acl("contacts_groups", "write")),
+    db: Session = Depends(get_db),
+):
+    contact = db.get(Contact, contact_id)
+    if contact is None:
+        raise HTTPException(status_code=404, detail="Referente non trovato")
+    fields = payload.model_fields_set
+    if payload.first_name is not None:
+        clean_first = payload.first_name.strip()
+        if not clean_first:
+            raise HTTPException(status_code=400, detail="Nome referente non valido")
+        contact.first_name = clean_first
+    if payload.last_name is not None:
+        clean_last = payload.last_name.strip()
+        if not clean_last:
+            raise HTTPException(status_code=400, detail="Cognome referente non valido")
+        contact.last_name = clean_last
+    if payload.tax_code is not None:
+        clean_tax = payload.tax_code.strip().upper()
+        duplicate = db.scalar(
+            select(Contact).where(Contact.tax_code == clean_tax, Contact.id != contact_id)
+        )
+        if duplicate:
+            raise HTTPException(status_code=409, detail="Codice fiscale già presente in anagrafica")
+        contact.tax_code = clean_tax
+    if payload.email is not None:
+        clean_email = payload.email.strip().lower()
+        if not clean_email:
+            raise HTTPException(status_code=400, detail="Email referente non valida")
+        contact.email = clean_email
+    if "notes" in fields:
+        contact.notes = payload.notes.strip() if payload.notes and payload.notes.strip() else None
+    if "is_active" in fields and payload.is_active is not None:
+        contact.is_active = bool(payload.is_active)
+    group_ids: list[int] | None = None
+    if "group_ids" in fields and payload.group_ids is not None:
+        group_ids = sorted({int(v) for v in payload.group_ids if int(v) > 0})
+        if group_ids:
+            found = set(db.scalars(select(ContactGroup.id).where(ContactGroup.id.in_(group_ids))).all())
+            missing = set(group_ids) - found
+            if missing:
+                raise HTTPException(status_code=404, detail=f"Gruppi referenti non trovati: {sorted(missing)}")
+        db.execute(
+            delete(ContactGroupMember).where(ContactGroupMember.contact_id == contact_id)
+        )
+        for gid in group_ids:
+            db.add(ContactGroupMember(group_id=gid, contact_id=contact_id))
+    log_action(
+        db,
+        user=current_user,
+        action="contact.update",
+        description=f"Aggiornato referente '{contact.first_name} {contact.last_name}' (#{contact.id})",
+        entity_type="contact",
+        entity_id=contact.id,
+        metadata={"fields": sorted(fields), "group_ids": group_ids},
+        request=request,
+    )
+    db.commit()
+    db.refresh(contact)
+    current_groups = [
+        int(row[0])
+        for row in db.execute(
+            select(ContactGroupMember.group_id).where(
+                ContactGroupMember.contact_id == contact_id
+            )
+        ).all()
+    ]
+    return {
+        "id": contact.id,
+        "user_id": contact.user_id,
+        "first_name": contact.first_name,
+        "last_name": contact.last_name,
+        "tax_code": contact.tax_code,
+        "email": contact.email,
+        "notes": contact.notes,
+        "is_active": bool(contact.is_active),
+        "group_ids": sorted(current_groups),
+    }
+
+
+@router.get("/contact-groups", dependencies=[Depends(require_acl("contacts_groups", "read"))])
+@router.get("/groups", dependencies=[Depends(require_acl("contacts_groups", "read"))], include_in_schema=False)
 def list_groups(db: Session = Depends(get_db)):
-    groups = db.scalars(select(UserGroup).order_by(UserGroup.name.asc())).all()
+    groups = db.scalars(select(ContactGroup).order_by(ContactGroup.name.asc())).all()
+    memberships = db.scalars(
+        select(ContactGroupMember).order_by(ContactGroupMember.id.asc())
+    ).all()
+    contact_ids = {int(m.contact_id) for m in memberships}
+    contacts_map = {
+        c.id: c
+        for c in (
+            db.scalars(select(Contact).where(Contact.id.in_(contact_ids))).all()
+            if contact_ids
+            else []
+        )
+    }
+    members_by_group: dict[int, list[dict[str, Any]]] = {}
+    for m in memberships:
+        contact_row = contacts_map.get(int(m.contact_id))
+        display_name = (
+            f"{contact_row.first_name} {contact_row.last_name}".strip()
+            if contact_row
+            else f"Contact #{m.contact_id}"
+        )
+        members_by_group.setdefault(int(m.group_id), []).append(
+            {
+                "id": m.id,
+                "member_type": "contact",
+                "user_id": None,
+                "contact_id": m.contact_id,
+                "role_in_group": "member",
+                "display_name": display_name,
+                "email": contact_row.email if contact_row else None,
+            }
+        )
     return [
         {
             "id": g.id,
             "name": g.name,
             "description": g.description,
-            "members_count": len(g.members),
-            "members": [
-                {
-                    "id": m.id,
-                    "member_type": m.member_type,
-                    "user_id": m.user_id,
-                    "contact_id": m.contact_id,
-                    "role_in_group": m.role_in_group,
-                }
-                for m in g.members
-            ],
+            "members_count": len(members_by_group.get(g.id, [])),
+            "members": members_by_group.get(g.id, []),
         }
         for g in groups
     ]
 
 
-@router.post("/groups", status_code=201)
+@router.post("/contact-groups", status_code=201)
+@router.post("/groups", status_code=201, include_in_schema=False)
 def create_group(
     payload: GroupCreateIn,
     request: Request,
@@ -2688,10 +3067,10 @@ def create_group(
     db: Session = Depends(get_db),
 ):
     clean_name = payload.name.strip()
-    if db.scalar(select(UserGroup).where(UserGroup.name == clean_name)):
-        raise HTTPException(status_code=409, detail="Gruppo già esistente")
+    if db.scalar(select(ContactGroup).where(ContactGroup.name == clean_name)):
+        raise HTTPException(status_code=409, detail="Gruppo referenti già esistente")
 
-    g = UserGroup(
+    g = ContactGroup(
         name=clean_name,
         description=payload.description.strip() if payload.description else None,
     )
@@ -2701,9 +3080,9 @@ def create_group(
     log_action(
         db,
         user=current_user,
-        action="group.create",
-        description=f"Creato gruppo '{g.name}'",
-        entity_type="group",
+        action="contact_group.create",
+        description=f"Creato gruppo referenti '{g.name}'",
+        entity_type="contact_group",
         entity_id=g.id,
         request=request,
     )
@@ -2712,7 +3091,8 @@ def create_group(
     return {"id": g.id, "name": g.name, "description": g.description}
 
 
-@router.post("/groups/{group_id}/members", status_code=201)
+@router.post("/contact-groups/{group_id}/members", status_code=201)
+@router.post("/groups/{group_id}/members", status_code=201, include_in_schema=False)
 def add_group_member(
     group_id: int,
     payload: GroupMemberAddIn,
@@ -2720,38 +3100,38 @@ def add_group_member(
     current_user: User = Depends(require_acl("contacts_groups", "write")),
     db: Session = Depends(get_db),
 ):
-    g = db.scalar(select(UserGroup).where(UserGroup.id == group_id))
+    g = db.scalar(select(ContactGroup).where(ContactGroup.id == group_id))
     if not g:
-        raise HTTPException(status_code=404, detail="Gruppo non trovato")
-
-    if payload.member_type == "user" and not payload.user_id:
-        raise HTTPException(status_code=400, detail="user_id richiesto per member_type='user'")
-    if payload.member_type == "contact" and not payload.contact_id:
-        raise HTTPException(status_code=400, detail="contact_id richiesto per member_type='contact'")
-
-    member = UserGroupMember(
-        group_id=g.id,
-        member_type=payload.member_type,
-        user_id=payload.user_id,
-        contact_id=payload.contact_id,
-        role_in_group=payload.role_in_group.strip() or "member",
+        raise HTTPException(status_code=404, detail="Gruppo referenti non trovato")
+    if payload.member_type != "contact" or not payload.contact_id:
+        raise HTTPException(status_code=400, detail="I gruppi referenti accettano solo contact_id")
+    contact = db.get(Contact, int(payload.contact_id))
+    if contact is None:
+        raise HTTPException(status_code=404, detail="Referente non trovato")
+    existing = db.scalar(
+        select(ContactGroupMember).where(
+            ContactGroupMember.group_id == g.id,
+            ContactGroupMember.contact_id == contact.id,
+        )
     )
+    if existing:
+        return {"id": existing.id, "group_id": g.id, "contact_id": contact.id}
+    member = ContactGroupMember(group_id=g.id, contact_id=contact.id)
     db.add(member)
     db.flush()
-
     log_action(
         db,
         user=current_user,
-        action="group.member_add",
-        description=f"Aggiunto membro ({payload.member_type}) al gruppo '{g.name}'",
-        entity_type="group",
+        action="contact_group.member_add",
+        description=f"Aggiunto referente '{contact.first_name} {contact.last_name}' al gruppo '{g.name}'",
+        entity_type="contact_group",
         entity_id=g.id,
-        metadata={"member_id": member.id},
+        metadata={"member_id": member.id, "contact_id": contact.id},
         request=request,
     )
     db.commit()
     db.refresh(member)
-    return {"id": member.id, "group_id": g.id, "member_type": member.member_type}
+    return {"id": member.id, "group_id": g.id, "contact_id": contact.id}
 
 
 # ============================================================================
@@ -3640,6 +4020,400 @@ def _serialize_monitor(
         "last_failure_at": monitor.last_failure_at,
         "last_error": monitor.last_error,
         "next_check_at": monitor.next_check_at,
+    }
+
+
+_HOST_UPTIME_WINDOWS: dict[str, dict[str, int]] = {
+    "24h": {"seconds": 24 * 60 * 60, "bucket_seconds": 15 * 60, "bucket_count": 96},
+    "48h": {"seconds": 48 * 60 * 60, "bucket_seconds": 30 * 60, "bucket_count": 96},
+}
+
+
+def _to_utc_naive(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _parse_uptime_iso(value: str | None) -> datetime | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return _to_utc_naive(parsed)
+
+
+def _host_uptime_maintenance_windows(
+    db: Session,
+    host: Host,
+    range_start: datetime,
+    range_end: datetime,
+) -> list[MaintenanceWindow]:
+    linked_change_ids = {
+        int(value)
+        for value in db.scalars(
+            select(ChangeHostLink.change_id).where(ChangeHostLink.host_id == host.id)
+        ).all()
+        if value is not None
+    }
+    conditions: list[Any] = [
+        MaintenanceWindow.scope_type == "global",
+        (MaintenanceWindow.scope_type == "host") & (MaintenanceWindow.scope_id == host.id),
+    ]
+    if host.network_id is not None:
+        conditions.append(
+            (MaintenanceWindow.scope_type == "network")
+            & (MaintenanceWindow.scope_id == host.network_id)
+        )
+    if host.site_id is not None:
+        conditions.append(
+            (MaintenanceWindow.scope_type == "site")
+            & (MaintenanceWindow.scope_id == host.site_id)
+        )
+    if linked_change_ids:
+        conditions.append(
+            or_(
+                MaintenanceWindow.change_request_id.in_(linked_change_ids),
+                (MaintenanceWindow.scope_type == "change_request")
+                & MaintenanceWindow.scope_id.in_(linked_change_ids),
+            )
+        )
+    return list(
+        db.scalars(
+            select(MaintenanceWindow)
+            .where(
+                MaintenanceWindow.is_active.is_(True),
+                MaintenanceWindow.status.notin_(("cancelled",)),
+                MaintenanceWindow.starts_at < range_end,
+                MaintenanceWindow.ends_at > range_start,
+                or_(*conditions),
+            )
+            .order_by(MaintenanceWindow.starts_at.asc(), MaintenanceWindow.id.asc())
+        ).all()
+    )
+
+
+def _serialize_snmp_diag_meta(row: ActionLog) -> tuple[str, str | None]:
+    meta = row.metadata_json
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except Exception:
+            meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    status = str(meta.get("status") or "unknown").strip().lower() or "unknown"
+    error = str(meta.get("error") or "").strip()[:200] or None
+    return status, error
+
+
+@router.get("/hosts/{host_id}/uptime", dependencies=[Depends(require_acl("hosts", "read"))])
+def get_host_uptime(
+    host_id: int,
+    window: str = Query(default="24h", pattern="^(24h|48h)$"),
+    db: Session = Depends(get_db),
+):
+    host = db.scalar(select(Host).where(Host.id == host_id))
+    if not host:
+        raise HTTPException(status_code=404, detail="Host non trovato")
+
+    cfg = _HOST_UPTIME_WINDOWS[window]
+    bucket_seconds = int(cfg["bucket_seconds"])
+    bucket_count = int(cfg["bucket_count"])
+    now_utc = datetime.now(timezone.utc)
+    range_end = now_utc.replace(tzinfo=None, microsecond=0)
+    range_start = range_end - timedelta(seconds=bucket_seconds * bucket_count)
+
+    buckets: list[dict[str, Any]] = []
+    for index in range(bucket_count):
+        bucket_start = range_start + timedelta(seconds=index * bucket_seconds)
+        bucket_end = bucket_start + timedelta(seconds=bucket_seconds)
+        buckets.append(
+            {
+                "index": index,
+                "start": bucket_start.isoformat(),
+                "end": bucket_end.isoformat(),
+                "status": "no_data",
+                "check_count": 0,
+                "ok_count": 0,
+                "fail_count": 0,
+                "ok_percent": None,
+                "latency_avg_ms": None,
+                "reason": None,
+                "maintenance": False,
+                "maintenance_windows": [],
+                "snmp_statuses": [],
+                "_latencies": [],
+                "_reason_counts": {},
+            }
+        )
+
+    check_rows = db.execute(
+        select(
+            MonitorCheck.checked_at,
+            MonitorCheck.ok,
+            MonitorCheck.latency_ms,
+            MonitorCheck.detail,
+            MonitorCheck.monitor_id,
+        )
+        .where(
+            MonitorCheck.host_id == host.id,
+            MonitorCheck.checked_at >= range_start,
+            MonitorCheck.checked_at < range_end,
+        )
+        .order_by(MonitorCheck.checked_at.asc(), MonitorCheck.id.asc())
+    ).all()
+
+    all_latencies: list[int] = []
+    for checked_at, ok, latency_ms, detail, _monitor_id in check_rows:
+        checked_naive = _to_utc_naive(checked_at)
+        if checked_naive is None:
+            continue
+        index = int((checked_naive - range_start).total_seconds() // bucket_seconds)
+        if index < 0 or index >= bucket_count:
+            continue
+        bucket = buckets[index]
+        bucket["check_count"] += 1
+        if ok:
+            bucket["ok_count"] += 1
+        else:
+            bucket["fail_count"] += 1
+            clean_detail = sanitize_label(str(detail or ""), 140).strip()
+            if clean_detail:
+                reason_counts = bucket["_reason_counts"]
+                reason_counts[clean_detail] = int(reason_counts.get(clean_detail, 0)) + 1
+        if latency_ms is not None:
+            try:
+                latency_value = int(latency_ms)
+            except (TypeError, ValueError):
+                latency_value = None
+            if latency_value is not None and latency_value >= 0:
+                bucket["_latencies"].append(latency_value)
+                all_latencies.append(latency_value)
+
+    snmp_rows = db.scalars(
+        select(ActionLog)
+        .where(
+            ActionLog.action == "host.snmp_diagnostic",
+            ActionLog.entity_type == "host",
+            ActionLog.entity_id == str(host.id),
+            ActionLog.created_at >= range_start,
+            ActionLog.created_at < range_end,
+        )
+        .order_by(ActionLog.created_at.asc(), ActionLog.id.asc())
+    ).all()
+    for diag in snmp_rows:
+        checked_naive = _to_utc_naive(diag.created_at)
+        if checked_naive is None:
+            continue
+        index = int((checked_naive - range_start).total_seconds() // bucket_seconds)
+        if index < 0 or index >= bucket_count:
+            continue
+        snmp_status, _snmp_error = _serialize_snmp_diag_meta(diag)
+        statuses = buckets[index]["snmp_statuses"]
+        if snmp_status not in statuses:
+            statuses.append(snmp_status)
+
+    maintenance_windows = _host_uptime_maintenance_windows(db, host, range_start, range_end)
+    maintenance_names: list[str] = []
+    for window_row in maintenance_windows:
+        window_name = sanitize_label(str(window_row.name or f"#{window_row.id}"), 120)
+        if window_name and window_name not in maintenance_names:
+            maintenance_names.append(window_name)
+        win_start = _to_utc_naive(window_row.starts_at)
+        win_end = _to_utc_naive(window_row.ends_at)
+        if win_start is None or win_end is None:
+            continue
+        for bucket in buckets:
+            bucket_start = datetime.fromisoformat(str(bucket["start"]))
+            bucket_end = datetime.fromisoformat(str(bucket["end"]))
+            if win_start < bucket_end and win_end > bucket_start:
+                bucket["maintenance"] = True
+                if window_name and window_name not in bucket["maintenance_windows"]:
+                    bucket["maintenance_windows"].append(window_name)
+
+    total_ok = 0
+    total_fail = 0
+    checks_total = 0
+    covered_buckets = 0
+    maintenance_buckets = 0
+    for bucket in buckets:
+        ok_count = int(bucket["ok_count"])
+        fail_count = int(bucket["fail_count"])
+        check_count = int(bucket["check_count"])
+        total_ok += ok_count
+        total_fail += fail_count
+        checks_total += check_count
+        if check_count > 0:
+            covered_buckets += 1
+            bucket["ok_percent"] = round((ok_count / check_count) * 100, 1)
+            if fail_count == 0:
+                bucket["status"] = "up"
+            elif ok_count == 0:
+                bucket["status"] = "down"
+            else:
+                bucket["status"] = "degraded"
+        else:
+            bucket["status"] = "no_data"
+        if bucket["maintenance"]:
+            maintenance_buckets += 1
+
+        latency_list = bucket.pop("_latencies", [])
+        if latency_list:
+            bucket["latency_avg_ms"] = round(sum(latency_list) / len(latency_list), 1)
+        reason_counts = bucket.pop("_reason_counts", {})
+        if reason_counts:
+            bucket["reason"] = max(reason_counts.items(), key=lambda item: (item[1], item[0]))[0]
+
+    total_checks_evaluated = total_ok + total_fail
+    uptime_percent = round((total_ok / total_checks_evaluated) * 100, 1) if total_checks_evaluated else None
+    coverage_percent = round((covered_buckets / bucket_count) * 100, 1) if bucket_count else 0.0
+
+    flap_count = 0
+    last_change_at: datetime | None = None
+    last_status: str | None = None
+    previous_status: str | None = None
+    for bucket in buckets:
+        status = str(bucket["status"])
+        if status == "no_data":
+            continue
+        if last_status is None:
+            last_status = status
+            previous_status = status
+            continue
+        if status != previous_status:
+            flap_count += 1
+            last_change_at = datetime.fromisoformat(str(bucket["start"]))
+            previous_status = status
+        last_status = status
+
+    latency_avg_ms = round(sum(all_latencies) / len(all_latencies), 1) if all_latencies else None
+    latency_p95_ms = None
+    if all_latencies:
+        sorted_latencies = sorted(all_latencies)
+        p95_index = max(0, math.ceil(0.95 * len(sorted_latencies)) - 1)
+        latency_p95_ms = sorted_latencies[p95_index]
+
+    return {
+        "host_id": host.id,
+        "window": window,
+        "generated_at": now_utc.isoformat(),
+        "range_start": range_start.isoformat(),
+        "range_end": range_end.isoformat(),
+        "bucket_seconds": bucket_seconds,
+        "bucket_count": bucket_count,
+        "uptime_percent": uptime_percent,
+        "coverage_percent": coverage_percent,
+        "covered_buckets": covered_buckets,
+        "total_buckets": bucket_count,
+        "checks_total": checks_total,
+        "flap_count": flap_count,
+        "last_change_at": last_change_at.isoformat() if last_change_at is not None else None,
+        "last_status": last_status,
+        "latency_avg_ms": latency_avg_ms,
+        "latency_p95_ms": latency_p95_ms,
+        "latency_samples": len(all_latencies),
+        "maintenance_windows": maintenance_names,
+        "maintenance_buckets": maintenance_buckets,
+        "buckets": buckets,
+    }
+
+
+@router.get("/hosts/{host_id}/uptime/detail", dependencies=[Depends(require_acl("hosts", "read"))])
+def get_host_uptime_detail(
+    host_id: int,
+    from_ts: str = Query(alias="from"),
+    to_ts: str = Query(alias="to"),
+    limit: int = Query(default=200, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    host = db.scalar(select(Host).where(Host.id == host_id))
+    if not host:
+        raise HTTPException(status_code=404, detail="Host non trovato")
+    range_start = _parse_uptime_iso(from_ts)
+    range_end = _parse_uptime_iso(to_ts)
+    if range_start is None or range_end is None:
+        raise HTTPException(status_code=400, detail="Intervallo temporale non valido")
+    if range_end <= range_start:
+        raise HTTPException(status_code=400, detail="La fine dell'intervallo deve essere successiva all'inizio")
+    if (range_end - range_start) > timedelta(days=7):
+        raise HTTPException(status_code=400, detail="Intervallo temporale troppo ampio (massimo 7 giorni)")
+
+    check_rows = db.execute(
+        select(MonitorCheck, HostMonitor)
+        .join(HostMonitor, HostMonitor.id == MonitorCheck.monitor_id)
+        .where(
+            MonitorCheck.host_id == host.id,
+            MonitorCheck.checked_at >= range_start,
+            MonitorCheck.checked_at < range_end,
+        )
+        .order_by(MonitorCheck.checked_at.desc(), MonitorCheck.id.desc())
+        .limit(limit + 1)
+    ).all()
+    truncated = len(check_rows) > limit
+    if truncated:
+        check_rows = check_rows[:limit]
+
+    event_rows = db.scalars(
+        select(NetworkChangeEvent)
+        .where(
+            NetworkChangeEvent.host_id == host.id,
+            NetworkChangeEvent.detected_at >= range_start,
+            NetworkChangeEvent.detected_at < range_end,
+        )
+        .order_by(NetworkChangeEvent.detected_at.desc(), NetworkChangeEvent.id.desc())
+        .limit(100)
+    ).all()
+    maintenance_windows = _host_uptime_maintenance_windows(db, host, range_start, range_end)
+    return {
+        "host_id": host.id,
+        "from": range_start.isoformat(),
+        "to": range_end.isoformat(),
+        "checks_truncated": truncated,
+        "checks": [
+            {
+                "id": check.id,
+                "checked_at": _to_utc_naive(check.checked_at),
+                "ok": bool(check.ok),
+                "latency_ms": int(check.latency_ms) if check.latency_ms is not None else None,
+                "detail": sanitize_label(str(check.detail or ""), 300).strip() or None,
+                "monitor_id": check.monitor_id,
+                "monitor_name": monitor.name,
+                "monitor_type": monitor.monitor_type,
+                "monitor_port": monitor.port,
+                "monitor_path": monitor.path,
+                "monitor_use_tls": bool(monitor.use_tls),
+            }
+            for check, monitor in check_rows
+        ],
+        "events": [
+            {
+                "id": event.id,
+                "event_type": event.event_type,
+                "severity": str(event.severity or "info"),
+                "requires_ack": bool(event.requires_ack),
+                "acknowledged": bool(event.acknowledged),
+                "summary": event.summary,
+                "detected_at": _to_utc_naive(event.detected_at),
+            }
+            for event in event_rows
+        ],
+        "maintenance_windows": [
+            {
+                "id": window_row.id,
+                "name": sanitize_label(str(window_row.name or f"#{window_row.id}"), 120),
+                "starts_at": _to_utc_naive(window_row.starts_at),
+                "ends_at": _to_utc_naive(window_row.ends_at),
+            }
+            for window_row in maintenance_windows
+        ],
     }
 
 

@@ -22,98 +22,110 @@ $canReadFeature = static function (string $feature) use ($perms, $isAdmin): bool
         || !empty($perms[$feature]['write']);
 };
 
+$navT = static fn(string $text): string => \Nidan\I18n\LangTools::t($text);
+$navEsc = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+
+$navItemDefs = [
+    'dashboard' => ['label' => 'Dashboard', 'feature' => 'dashboard', 'icon' => 'fa-gauge-high'],
+    'events' => ['label' => 'Eventi di Rete', 'feature' => 'dashboard', 'icon' => 'fa-bolt'],
+    'monitoring' => ['label' => 'Monitoring', 'feature' => 'monitoring', 'icon' => 'fa-heart-pulse'],
+    'hosts' => ['label' => 'Nodi di Rete', 'feature' => 'hosts', 'icon' => 'fa-server'],
+    'network_map' => ['label' => 'Network Map', 'feature' => 'network_map', 'icon' => 'fa-diagram-project'],
+    'services' => ['label' => 'Service Tag Cloud', 'feature' => 'hosts', 'icon' => 'fa-tags'],
+    'contacts_groups' => ['label' => 'Referenti', 'feature' => 'contacts_groups', 'icon' => 'fa-address-book'],
+    'vulnerabilities' => ['label' => 'Vulnerabilities', 'feature' => 'vulnerabilities', 'icon' => 'fa-shield-halved'],
+    'intel' => ['label' => 'CVE / CWE / KEV / Tech', 'feature' => 'intel', 'icon' => 'fa-microchip'],
+    'networks' => ['label' => 'Reti Monitorate', 'feature' => 'networks', 'icon' => 'fa-network-wired'],
+    'schedules' => ['label' => 'Pianificazioni', 'feature' => 'schedules', 'icon' => 'fa-calendar-days'],
+    'agents' => ['label' => 'Agenti', 'feature' => 'agents', 'icon' => 'fa-satellite-dish'],
+    'changes' => ['label' => 'Change Management', 'feature' => 'changes', 'icon' => 'fa-code-branch'],
+    'maintenance' => ['label' => 'Finestre di Manutenzione', 'feature' => 'maintenance', 'icon' => 'fa-wrench'],
+    'reports' => ['label' => 'Report Esecutivi', 'feature' => 'reports', 'icon' => 'fa-file-pdf'],
+    'webhooks' => ['label' => 'Webhook', 'feature' => 'webhooks', 'icon' => 'fa-plug'],
+    'notifications' => ['label' => 'Notifiche', 'feature' => 'notifications', 'icon' => 'fa-bell'],
+    'system_health' => ['label' => 'System Health', 'feature' => 'retention', 'icon' => 'fa-clock-rotate-left'],
+    'logs' => ['label' => 'Logs', 'feature' => 'logs', 'icon' => 'fa-file-lines'],
+    'users_acl' => ['label' => 'Utenti, Gruppi & ACL', 'feature' => 'users', 'icon' => 'fa-users-gear'],
+    'backup' => ['label' => 'Import / Export', 'feature' => '__admin__', 'icon' => 'fa-box-archive'],
+    'about' => ['label' => 'Informazioni', 'feature' => '__public__', 'icon' => 'fa-circle-info'],
+];
+
+$navGroupsDef = [
+    'operations' => [
+        'label' => 'Operazioni',
+        'items' => ['dashboard', 'events', 'monitoring'],
+    ],
+    'inventory' => [
+        'label' => 'Inventario & Mappa',
+        'items' => ['hosts', 'network_map', 'services', 'contacts_groups'],
+    ],
+    'security' => [
+        'label' => 'Sicurezza & Vulnerabilità',
+        'items' => ['vulnerabilities', 'intel'],
+    ],
+    'changes_ops' => [
+        'label' => 'Cambi & Operazioni',
+        'items' => ['networks', 'schedules', 'agents', 'changes', 'maintenance'],
+    ],
+    'admin' => [
+        'label' => 'Report & Amministrazione',
+        'items' => ['reports', 'webhooks', 'notifications', 'system_health', 'logs', 'users_acl', 'backup'],
+    ],
+];
+
+$canAccessNavItem = static function (array $definition) use ($canReadFeature, $isAdmin): bool {
+    $feature = (string)($definition['feature'] ?? '');
+    if ($feature === '__public__') {
+        return true;
+    }
+    if ($feature === '__admin__') {
+        return $isAdmin;
+    }
+    return $canReadFeature($feature);
+};
+
+$navGroups = [];
 $navItems = [];
-if ($canReadFeature('dashboard')) {
-    $navItems['dashboard'] = 'Dashboard';
-    $navItems['events'] = 'Eventi di Rete';
-}
-if ($canReadFeature('hosts')) {
-    $navItems['hosts'] = 'Nodi di Rete';
-}
-if ($canReadFeature('network_map')) {
-    $navItems['network_map'] = 'Network Map';
-}
-if ($canReadFeature('hosts')) {
-    $navItems['services'] = 'Service Tag Cloud';
-}
-if ($canReadFeature('vulnerabilities')) {
-    $navItems['vulnerabilities'] = 'Vulnerabilities';
-}
-if ($canReadFeature('networks')) {
-    $navItems['networks'] = 'Reti monitorate';
-}
-if ($canReadFeature('schedules')) {
-    $navItems['schedules'] = 'Pianificazioni';
-}
-if ($canReadFeature('agents')) {
-    $navItems['agents'] = 'Agenti';
-}
-if ($canReadFeature('monitoring')) {
-    $navItems['monitoring'] = 'Monitoring';
-}
-if ($canReadFeature('intel')) {
-    $navItems['intel'] = 'CVE / CWE / KEV / Tech';
-}
-if ($canReadFeature('changes')) {
-    $navItems['changes'] = 'Change Management';
-}
-if ($canReadFeature('maintenance')) {
-    $navItems['maintenance'] = 'Finestre di Manutenzione';
-}
-if ($canReadFeature('reports')) {
-    $navItems['reports'] = 'Report Esecutivi';
-}
-if ($canReadFeature('contacts_groups')) {
-    $navItems['contacts_groups'] = 'Referenti';
-}
-if ($canReadFeature('webhooks')) {
-    $navItems['webhooks'] = 'Webhook';
-}
-if ($canReadFeature('notifications')) {
-    $navItems['notifications'] = 'Notifiche';
-}
-if ($canReadFeature('users')) {
-    $navItems['users_acl'] = 'Utenti, Gruppi & ACL';
-}
-if ($isAdmin) {
-    $navItems['backup'] = 'Import / Export';
-}
-if ($canReadFeature('logs')) {
-    $navItems['logs'] = 'Logs';
+$navIcons = [];
+foreach ($navGroupsDef as $groupKey => $groupDefinition) {
+    $groupItems = [];
+    foreach ((array)($groupDefinition['items'] ?? []) as $slug) {
+        $definition = $navItemDefs[$slug] ?? null;
+        if (!is_array($definition) || !$canAccessNavItem($definition)) {
+            continue;
+        }
+        $groupItems[$slug] = $definition['label'];
+        $navItems[$slug] = $definition['label'];
+        $navIcons[$slug] = $definition['icon'];
+    }
+    if ($groupItems !== []) {
+        $navGroups[$groupKey] = [
+            'label' => $groupDefinition['label'],
+            'items' => $groupItems,
+        ];
+    }
 }
 
-$navIcons = [
-    'dashboard'       => 'fa-gauge-high',
-    'network_map'     => 'fa-diagram-project',
-    'events'          => 'fa-bolt',
-    'hosts'           => 'fa-server',
-    'services'        => 'fa-tags',
-    'vulnerabilities' => 'fa-shield-halved',
-    'networks'        => 'fa-network-wired',
-    'schedules'       => 'fa-calendar-days',
-    'agents'          => 'fa-satellite-dish',
-    'monitoring'      => 'fa-heart-pulse',
-    'intel'           => 'fa-database',
-    'changes'         => 'fa-code-branch',
-    'maintenance'     => 'fa-wrench',
-    'reports'         => 'fa-file-pdf',
-    'contacts_groups' => 'fa-address-book',
-    'webhooks'        => 'fa-plug',
-    'notifications'   => 'fa-bell',
-    'users_acl'       => 'fa-users-gear',
-    'backup'          => 'fa-database',
-    'logs'            => 'fa-file-lines',
-    'about'           => 'fa-circle-info',
-];
-
-$navBottomItems = [
-    'about' => 'Informazioni',
-];
+$navBottomItems = [];
+if ($canAccessNavItem($navItemDefs['about'])) {
+    $navBottomItems['about'] = $navItemDefs['about']['label'];
+    $navIcons['about'] = $navItemDefs['about']['icon'];
+}
 
 $pageTitles = $navItems + $navBottomItems;
 $pageTitles['preferences'] = 'Preferenze Utente';
 $pageTitles['host_detail'] = 'Dettaglio Nodo';
 $pageTitles['unauthorized'] = 'Unauthorized';
+
+$activeNavSlug = $page === 'host_detail' ? 'hosts' : $page;
+$activeNavGroup = null;
+foreach ($navGroups as $groupKey => $groupDefinition) {
+    if (array_key_exists($activeNavSlug, $groupDefinition['items'])) {
+        $activeNavGroup = $groupKey;
+        break;
+    }
+}
+$defaultOpenNavGroup = $activeNavGroup ?? array_key_first($navGroups);
 
 $currentLocale = \Nidan\I18n\LangTools::locale();
 $langEnParams = $_GET;
@@ -131,30 +143,74 @@ $langItParams['lang'] = 'it';
   <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
-  <aside class="sidebar">
+  <aside class="sidebar" id="appSidebar"
+         data-active-group="<?= $navEsc((string)($activeNavGroup ?? '')) ?>"
+         data-label-rail-collapse="<?= $navEsc($navT('Comprimi menu')) ?>"
+         data-label-rail-expand="<?= $navEsc($navT('Espandi menu')) ?>"
+         data-label-filter-empty="<?= $navEsc($navT('Nessuna voce corrisponde al filtro.')) ?>">
     <div class="brand">
         <div class="brand-row">
             <img src="/assets/logo.svg" alt="Nidan-ng Logo" class="brand-logo">
-            <div>
+            <div class="brand-text">
                 <div class="brand-title">NIDAN-NG</div>
                 <div class="brand-sub">Asset · Vuln · Change</div>
             </div>
         </div>
+        <button type="button" class="sidebar-rail-toggle" id="sidebarRailToggle"
+                aria-expanded="true"
+                aria-label="<?= $navEsc($navT('Comprimi menu')) ?>"
+                title="<?= $navEsc($navT('Comprimi menu')) ?>">
+            <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+        </button>
     </div>
-    <?php foreach ($navItems as $slug => $label): ?>
-      <a class="nav-link <?= ($page === $slug) ? 'active' : '' ?>"
-         href="?page=<?= htmlspecialchars($slug, ENT_QUOTES, 'UTF-8') ?>">
-        <i class="fa-solid <?= htmlspecialchars($navIcons[$slug] ?? 'fa-circle', ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true"></i>
-        <span><?= htmlspecialchars($label, ENT_QUOTES, 'UTF-8') ?></span>
-      </a>
-    <?php endforeach; ?>
+
+    <div class="sidebar-filter">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <input type="search" id="sidebarFilter"
+               placeholder="<?= $navEsc($navT('Filtra menu...')) ?>"
+               aria-label="<?= $navEsc($navT('Filtra menu (/)')) ?>"
+               title="<?= $navEsc($navT('Filtra menu (/)')) ?>"
+               autocomplete="off">
+    </div>
+
+    <nav class="nav-groups" id="sidebarNav" aria-label="<?= $navEsc($navT('Navigazione principale')) ?>">
+      <?php foreach ($navGroups as $groupKey => $groupDefinition): ?>
+        <?php
+          $isActiveGroup = ($activeNavGroup === $groupKey);
+          $isGroupOpen = $isActiveGroup || ($activeNavGroup === null && $groupKey === $defaultOpenNavGroup);
+        ?>
+        <details class="nav-group" data-nav-group="<?= $navEsc((string)$groupKey) ?>" <?= $isGroupOpen ? 'open' : '' ?>>
+          <summary class="nav-group-summary" aria-expanded="<?= $isGroupOpen ? 'true' : 'false' ?>"
+                   title="<?= $navEsc($navT('Mostra o nascondi sezione')) ?>">
+            <span class="nav-group-label"><?= $navEsc($navT((string)$groupDefinition['label'])) ?></span>
+            <i class="fa-solid fa-chevron-down nav-group-chevron" aria-hidden="true"></i>
+          </summary>
+          <div class="nav-group-items">
+            <?php foreach ($groupDefinition['items'] as $slug => $label): ?>
+              <?php $isActiveItem = ($activeNavSlug === $slug); ?>
+              <a class="nav-link <?= $isActiveItem ? 'active' : '' ?>"
+                 href="?page=<?= $navEsc((string)$slug) ?>"
+                 title="<?= $navEsc($navT((string)$label)) ?>"
+                 <?= $isActiveItem ? 'aria-current="page"' : '' ?>>
+                <i class="fa-solid <?= $navEsc((string)($navIcons[$slug] ?? 'fa-circle')) ?>" aria-hidden="true"></i>
+                <span><?= $navEsc($navT((string)$label)) ?></span>
+              </a>
+            <?php endforeach; ?>
+          </div>
+        </details>
+      <?php endforeach; ?>
+      <p class="nav-filter-empty muted" id="sidebarFilterEmpty" hidden><?= $navEsc($navT('Nessuna voce corrisponde al filtro.')) ?></p>
+    </nav>
 
     <div class="nav-bottom">
       <?php foreach ($navBottomItems as $slug => $label): ?>
-        <a class="nav-link <?= ($page === $slug) ? 'active' : '' ?>"
-           href="?page=<?= htmlspecialchars($slug, ENT_QUOTES, 'UTF-8') ?>">
-          <i class="fa-solid <?= htmlspecialchars($navIcons[$slug] ?? 'fa-circle', ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true"></i>
-          <span><?= htmlspecialchars($label, ENT_QUOTES, 'UTF-8') ?></span>
+        <?php $isActiveBottom = ($page === $slug); ?>
+        <a class="nav-link <?= $isActiveBottom ? 'active' : '' ?>"
+           href="?page=<?= $navEsc((string)$slug) ?>"
+           title="<?= $navEsc($navT((string)$label)) ?>"
+           <?= $isActiveBottom ? 'aria-current="page"' : '' ?>>
+          <i class="fa-solid <?= $navEsc((string)($navIcons[$slug] ?? 'fa-circle')) ?>" aria-hidden="true"></i>
+          <span><?= $navEsc($navT((string)$label)) ?></span>
         </a>
       <?php endforeach; ?>
     </div>

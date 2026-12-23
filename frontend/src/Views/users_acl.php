@@ -190,6 +190,15 @@ $groupNameById = [];
 foreach ($groups as $g) {
     $groupNameById[(int)($g['id'] ?? 0)] = (string)($g['name'] ?? '');
 }
+$usersByGroup = [];
+foreach ($users as $u) {
+    foreach ((array)($u['group_ids'] ?? []) as $gidRaw) {
+        $gid = (int)$gidRaw;
+        if ($gid > 0) {
+            $usersByGroup[$gid][] = $u;
+        }
+    }
+}
 $roles = ['viewer', 'operator', 'admin'];
 ?>
 <div id="usersAclPage" data-active-modal="<?= $esc((string)($activeModal ?? '')) ?>">
@@ -219,15 +228,22 @@ $roles = ['viewer', 'operator', 'admin'];
         </select>
       </label>
     </div>
-    <div class="checkbox-wrap">
-      <?php foreach ($groups as $g): ?>
-        <?php $gid = (int)($g['id'] ?? 0); ?>
-        <label class="checkbox-inline">
-          <input type="checkbox" name="group_ids[]" value="<?= $gid ?>" class="checkbox-auto">
-          <span><?= $esc((string)($g['name'] ?? '')) ?></span>
-        </label>
-      <?php endforeach; ?>
-    </div>
+    <fieldset class="form-fieldset">
+      <legend>Gruppi di appartenenza</legend>
+      <?php if ($groups): ?>
+        <div class="checkbox-wrap">
+          <?php foreach ($groups as $g): ?>
+            <?php $gid = (int)($g['id'] ?? 0); ?>
+            <label class="checkbox-inline">
+              <input type="checkbox" name="group_ids[]" value="<?= $gid ?>" class="checkbox-auto">
+              <span><?= $esc((string)($g['name'] ?? '')) ?></span>
+            </label>
+          <?php endforeach; ?>
+        </div>
+      <?php else: ?>
+        <p class="muted">Nessun gruppo configurato.</p>
+      <?php endif; ?>
+    </fieldset>
     <div class="modal-actions">
       <button type="button" class="btn" data-close-modal>Annulla</button>
       <button type="submit" class="btn btn-primary">Crea Utente</button>
@@ -361,16 +377,23 @@ $roles = ['viewer', 'operator', 'admin'];
                    placeholder="<?= $esc($t('Lascia vuoto per mantenere la password attuale')) ?>">
           </label>
         </div>
-        <div class="checkbox-wrap">
-          <?php foreach ($groups as $g): ?>
-            <?php $gid = (int)($g['id'] ?? 0); ?>
-            <label class="checkbox-inline">
-              <input type="checkbox" name="group_ids[]" value="<?= $gid ?>"
-                     <?= in_array($gid, $uGroups, true) ? 'checked' : '' ?> class="checkbox-auto">
-              <span><?= $esc((string)($g['name'] ?? '')) ?></span>
-            </label>
-          <?php endforeach; ?>
-        </div>
+        <fieldset class="form-fieldset">
+          <legend>Gruppi di appartenenza</legend>
+          <?php if ($groups): ?>
+            <div class="checkbox-wrap">
+              <?php foreach ($groups as $g): ?>
+                <?php $gid = (int)($g['id'] ?? 0); ?>
+                <label class="checkbox-inline">
+                  <input type="checkbox" name="group_ids[]" value="<?= $gid ?>"
+                         <?= in_array($gid, $uGroups, true) ? 'checked' : '' ?> class="checkbox-auto">
+                  <span><?= $esc((string)($g['name'] ?? '')) ?></span>
+                </label>
+              <?php endforeach; ?>
+            </div>
+          <?php else: ?>
+            <p class="muted">Nessun gruppo configurato.</p>
+          <?php endif; ?>
+        </fieldset>
         <div class="modal-actions">
           <button type="button" class="btn" data-close-modal>Annulla</button>
           <button type="submit" class="btn btn-primary">Salva Modifiche</button>
@@ -400,7 +423,11 @@ $roles = ['viewer', 'operator', 'admin'];
         ?>
         <tr>
           <td><code>#<?= $gid ?></code></td>
-          <td><strong><?= $esc((string)($g['name'] ?? '')) ?></strong></td>
+          <td>
+            <button type="button" class="group-link" data-open-modal="modal-group-users-<?= $gid ?>">
+              <strong><?= $esc((string)($g['name'] ?? '')) ?></strong>
+            </button>
+          </td>
           <td class="muted"><?= $esc((string)($g['description'] ?? '—')) ?></td>
           <td>
             <span class="badge <?= $isSysAdmin ? 'badge-up' : '' ?>">
@@ -503,6 +530,43 @@ $roles = ['viewer', 'operator', 'admin'];
     </dialog>
   <?php endforeach; ?>
 <?php endif; ?>
+
+<?php foreach ($groups as $g): ?>
+  <?php
+    $gid = (int)($g['id'] ?? 0);
+    $groupUsers = $usersByGroup[$gid] ?? [];
+  ?>
+  <dialog id="modal-group-users-<?= $gid ?>" class="modal" aria-labelledby="modal-group-users-title-<?= $gid ?>">
+    <div class="modal-header">
+      <h3 id="modal-group-users-title-<?= $gid ?>"><?= $esc($t('Utenti nel gruppo {name}', ['name' => (string)($g['name'] ?? '')])) ?></h3>
+      <button type="button" class="modal-close" data-close-modal aria-label="Chiudi">×</button>
+    </div>
+    <div class="modal-body">
+      <?php if (!$groupUsers): ?>
+        <p class="muted">Nessun utente appartiene a questo gruppo.</p>
+      <?php else: ?>
+        <table>
+          <thead>
+            <tr><th>ID</th><th>Utente</th><th>Email</th><th>Ruolo</th></tr>
+          </thead>
+          <tbody>
+            <?php foreach ($groupUsers as $gu): ?>
+              <tr>
+                <td><code>#<?= (int)($gu['id'] ?? 0) ?></code></td>
+                <td><strong><?= $esc((string)($gu['username'] ?? '')) ?></strong></td>
+                <td><?= $esc((string)($gu['email'] ?? '')) ?></td>
+                <td><span class="badge"><?= $esc((string)($gu['role'] ?? '')) ?></span></td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal>Chiudi</button>
+      </div>
+    </div>
+  </dialog>
+<?php endforeach; ?>
 
 </div>
 <script src="/js/modals.js" defer></script>

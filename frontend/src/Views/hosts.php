@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 /** @var \Nidan\ApiClient\NidanApiClient $api */
+/** @var string|null $flashSuccess */
+/** @var string|null $flashError */
 $tagFilter = trim((string)($_GET['tag'] ?? ''));
 $statusFilter = strtolower(trim((string)($_GET['status'] ?? 'up')));
 if (!in_array($statusFilter, ['up', 'down', 'unknown', 'all'], true)) {
@@ -14,6 +16,9 @@ if ($statusFilter !== 'all') {
 }
 if ($tagFilter !== '') {
     $params[] = 'tag=' . urlencode($tagFilter);
+}
+if ((string)($_GET['forgotten'] ?? '') === '1') {
+    $flashSuccess = 'Nodo dimenticato e dati associati eliminati.';
 }
 $res = $api->request('GET', 'hosts' . ($params ? '?' . implode('&', $params) : ''));
 $hosts = ($res['ok'] && is_array($res['data'])) ? $res['data'] : [];
@@ -71,7 +76,13 @@ $criticalityLabels = [
             data-ip="<?= htmlspecialchars($ip, ENT_QUOTES, 'UTF-8') ?>"
             data-hostname="<?= htmlspecialchars($hostname, ENT_QUOTES, 'UTF-8') ?>">
           <td><code><?= htmlspecialchars($ip, ENT_QUOTES, 'UTF-8') ?></code></td>
-          <td><?= htmlspecialchars($hostname !== '' ? $hostname : '-', ENT_QUOTES, 'UTF-8') ?></td>
+          <td>
+            <?php if ($hostname !== ''): ?>
+              <a class="hostname-link" href="?page=host_detail&amp;id=<?= (int)($h['id'] ?? 0) ?>"><?= htmlspecialchars($hostname, ENT_QUOTES, 'UTF-8') ?></a>
+            <?php else: ?>
+              <span class="muted">-</span>
+            <?php endif; ?>
+          </td>
           <td>
             <?php $crit = (string)($h['criticality'] ?? 'normal'); ?>
             <span class="badge crit-<?= htmlspecialchars($crit, ENT_QUOTES, 'UTF-8') ?>">

@@ -56,6 +56,7 @@ $allowedPages = [
     'dashboard'       => __DIR__ . '/../src/Views/dashboard.php',
     'network_map'     => __DIR__ . '/../src/Views/network_map.php',
     'backup'          => __DIR__ . '/../src/Views/backup.php',
+    'system_health'   => __DIR__ . '/../src/Views/system_health.php',
     'reports'         => __DIR__ . '/../src/Views/reports.php',
     'events'          => __DIR__ . '/../src/Views/events.php',
     'networks'        => __DIR__ . '/../src/Views/networks.php',
@@ -102,6 +103,7 @@ $pageAclRequirements = [
     'webhooks'       => 'webhooks',
     'monitoring'     => 'monitoring',
     'notifications'  => 'notifications',
+    'system_health'  => 'retention',
 ];
 
 $unauthorizedPage = false;

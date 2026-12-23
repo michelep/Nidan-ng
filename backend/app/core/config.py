@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     APP_NAME: str = "Nidan-ng"
-    APP_VERSION: str = "0.0.3"
+    APP_VERSION: str = "0.0.4"
     APP_AUTHOR: str = 'Michele "o-zone@zerozone.it" Pinassi'
     APP_WEBSITE: str = "https://www.zerozone.it"
     APP_LICENSE: str = "GNU General Public License v3.0 (GPL-3.0)"
@@ -31,6 +31,20 @@ class Settings(BaseSettings):
 
     # Directory output artefatti Report Esecutivi (vuoto = backend/reports_output)
     REPORT_OUTPUT_DIR: str = ""
+
+
+    # Data Retention: telemetria, cache, soglie e guardrail backup
+    RETENTION_TELEMETRY_CACHE_TTL_SECONDS: int = 120
+    RETENTION_TOP_TABLES_LIMIT: int = 10
+    RETENTION_DB_WARNING_GB: float = 50.0
+    RETENTION_DB_CRITICAL_GB: float = 100.0
+    RETENTION_DISK_WARNING_FREE_PERCENT: float = 15.0
+    RETENTION_DISK_CRITICAL_FREE_PERCENT: float = 5.0
+    RETENTION_DISK_WARNING_FREE_GB: float = 20.0
+    RETENTION_DISK_CRITICAL_FREE_GB: float = 5.0
+    RETENTION_BACKUP_IMPORT_MAX_GB: float = 5.0
+    BACKUP_EXPORT_DIR: str = ""
+    LOG_DIR: str = ""
 
     # LDAP / Active Directory
     LDAP_SERVER_URI: str = ""

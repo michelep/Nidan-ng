@@ -54,6 +54,30 @@ CREATE TABLE IF NOT EXISTS `contacts` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
+CREATE TABLE IF NOT EXISTS `contact_groups` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(120) NOT NULL,
+  `description` text DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_contact_groups_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `contact_group_members` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `group_id` int(11) NOT NULL,
+  `contact_id` int(11) NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_contact_group_members` (`group_id`,`contact_id`),
+  KEY `idx_contact_group_members_contact` (`contact_id`),
+  CONSTRAINT `fk_contact_group_members_group` FOREIGN KEY (`group_id`) REFERENCES `contact_groups` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_contact_group_members_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
 CREATE TABLE IF NOT EXISTS `user_groups` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `name` varchar(120) NOT NULL,
@@ -421,6 +445,7 @@ CREATE TABLE IF NOT EXISTS `port_history` (
   KEY `host_id` (`host_id`),
   KEY `port_id` (`port_id`),
   KEY `scan_job_id` (`scan_job_id`),
+  KEY `idx_port_history_observed_at` (`observed_at`),
   CONSTRAINT `port_history_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
   CONSTRAINT `port_history_ibfk_2` FOREIGN KEY (`port_id`) REFERENCES `ports` (`id`) ON DELETE SET NULL,
   CONSTRAINT `port_history_ibfk_3` FOREIGN KEY (`scan_job_id`) REFERENCES `scan_jobs` (`id`) ON DELETE SET NULL
@@ -680,6 +705,7 @@ CREATE TABLE IF NOT EXISTS `action_logs` (
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `user_id` (`user_id`),
+  KEY `idx_action_logs_created_at` (`created_at`),
   CONSTRAINT `action_logs_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
@@ -779,6 +805,7 @@ CREATE TABLE IF NOT EXISTS `host_monitor_checks` (
   PRIMARY KEY (`id`),
   KEY `idx_monitor_checks_monitor_time` (`monitor_id`,`checked_at`),
   KEY `idx_monitor_checks_host_time` (`host_id`,`checked_at`),
+  KEY `idx_monitor_checks_checked_at` (`checked_at`),
   CONSTRAINT `host_monitor_checks_ibfk_1` FOREIGN KEY (`monitor_id`) REFERENCES `host_monitors` (`id`) ON DELETE CASCADE,
   CONSTRAINT `host_monitor_checks_ibfk_2` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -801,6 +828,7 @@ CREATE TABLE IF NOT EXISTS `notification_history` (
   KEY `channel_id` (`channel_id`),
   KEY `monitor_id` (`monitor_id`),
   KEY `host_id` (`host_id`),
+  KEY `idx_notification_history_created_at` (`created_at`),
   CONSTRAINT `notification_history_ibfk_1` FOREIGN KEY (`channel_id`) REFERENCES `notification_channels` (`id`) ON DELETE SET NULL,
   CONSTRAINT `notification_history_ibfk_2` FOREIGN KEY (`monitor_id`) REFERENCES `host_monitors` (`id`) ON DELETE SET NULL,
   CONSTRAINT `notification_history_ibfk_3` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE SET NULL
@@ -879,6 +907,60 @@ CREATE TABLE IF NOT EXISTS `executive_reports` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 
+CREATE TABLE IF NOT EXISTS `retention_policies` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `dataset_key` varchar(64) NOT NULL,
+  `raw_retention_days` int(11) NOT NULL,
+  `rollup_retention_days` int(11) DEFAULT NULL,
+  `mode` enum('delete','rollup_then_delete') NOT NULL DEFAULT 'delete',
+  `batch_size` int(11) NOT NULL DEFAULT 5000,
+  `enabled` tinyint(1) NOT NULL DEFAULT 1,
+  `last_run_at` datetime(6) DEFAULT NULL,
+  `last_status` varchar(32) DEFAULT NULL,
+  `last_deleted_rows` bigint(20) NOT NULL DEFAULT 0,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_retention_policies_dataset_key` (`dataset_key`),
+  KEY `idx_retention_policies_enabled` (`enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `retention_runs` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `started_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `finished_at` datetime(6) DEFAULT NULL,
+  `status` enum('running','ok','partial','failed') NOT NULL DEFAULT 'running',
+  `dry_run` tinyint(1) NOT NULL DEFAULT 0,
+  `summary_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`summary_json`)),
+  `error_message` text DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_retention_runs_started_at` (`started_at`),
+  KEY `idx_retention_runs_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `monitor_checks_rollups` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `monitor_id` int(11) NOT NULL,
+  `bucket_date` date NOT NULL,
+  `checks_total` int(11) NOT NULL DEFAULT 0,
+  `checks_ok` int(11) NOT NULL DEFAULT 0,
+  `checks_failed` int(11) NOT NULL DEFAULT 0,
+  `latency_samples` int(11) NOT NULL DEFAULT 0,
+  `latency_sum_ms` bigint(20) NOT NULL DEFAULT 0,
+  `latency_min_ms` int(11) DEFAULT NULL,
+  `latency_max_ms` int(11) DEFAULT NULL,
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_monitor_checks_rollups_bucket` (`host_id`,`monitor_id`,`bucket_date`),
+  KEY `idx_monitor_checks_rollups_bucket_date` (`bucket_date`),
+  CONSTRAINT `monitor_checks_rollups_ibfk_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `monitor_checks_rollups_ibfk_monitor` FOREIGN KEY (`monitor_id`) REFERENCES `host_monitors` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
   `version` varchar(128) NOT NULL,
   `applied_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
@@ -925,10 +1007,20 @@ CROSS JOIN (
     SELECT 'webhooks' UNION ALL
     SELECT 'monitoring' UNION ALL
     SELECT 'notifications' UNION ALL
-    SELECT 'users'
+    SELECT 'users' UNION ALL
+    SELECT 'retention'
 ) f
 WHERE g.name = 'Admins'
 ON DUPLICATE KEY UPDATE can_read = 1, can_write = 1;
+
+-- Policy di retention dati predefinite
+INSERT IGNORE INTO retention_policies
+    (dataset_key, raw_retention_days, rollup_retention_days, mode, batch_size, enabled)
+VALUES
+    ('monitor_checks', 30, 180, 'rollup_then_delete', 5000, 1),
+    ('port_history', 90, NULL, 'delete', 5000, 1),
+    ('action_logs', 365, NULL, 'delete', 5000, 1),
+    ('notification_history', 90, NULL, 'delete', 5000, 1);
 
 INSERT IGNORE INTO technologies (name, vendor, category, is_tracked)
 VALUES

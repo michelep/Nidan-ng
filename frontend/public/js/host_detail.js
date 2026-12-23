@@ -3,15 +3,36 @@
   if (!page) return;
 
   const hostId = page.getAttribute('data-host-id') || '';
+
+  document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+    form.addEventListener('submit', function (event) {
+      const message = form.getAttribute('data-confirm') || '';
+      if (message && !window.confirm(message)) {
+        event.preventDefault();
+      }
+    });
+  });
   const editDialog = document.getElementById('modal-edit-host');
   const tagHostsDialog = document.getElementById('modal-tag-hosts');
   const tagsDisplay = document.getElementById('hostTagsDisplay');
+  const techDetails = document.getElementById('hostTechDetails');
+  const techSummary = document.getElementById('hostTechSummary');
+  const techTagsDisplay = document.getElementById('hostTechTagsDisplay');
   const editTagsList = document.getElementById('editHostTagsList');
   const tagStatus = document.getElementById('editHostTagsStatus');
 
   const emptyMainLabel = tagsDisplay ? (tagsDisplay.getAttribute('data-empty-label') || '') : '';
   const noTagsLabel = editTagsList ? (editTagsList.getAttribute('data-empty-label') || '') : '';
   const removeLabel = editTagsList ? (editTagsList.getAttribute('data-remove-label') || 'Remove Tag') : 'Remove Tag';
+  const techHeadersLabel = page.getAttribute('data-label-tech-headers') || '+{n} headers';
+
+  function isTechTag(tag) {
+    return String((tag && tag.name) || '').toLowerCase().indexOf('tech:') === 0;
+  }
+
+  function tagDisplayName(name) {
+    return String(name || '').replace(/^tech:/i, '');
+  }
 
   function clearNode(el) {
     if (!el) return;
@@ -45,10 +66,12 @@
 
   function createTagLink(tag) {
     const button = document.createElement('button');
+    const rawName = tag.name || '';
     button.type = 'button';
-    button.className = 'badge tag-link';
-    button.setAttribute('data-tag-hosts', tag.name || '');
-    button.textContent = tag.name || '';
+    button.className = 'badge tag-link' + (isTechTag(tag) ? ' hdt-tech-tag' : '');
+    button.setAttribute('data-tag-hosts', rawName);
+    button.title = rawName;
+    button.textContent = isTechTag(tag) ? tagDisplayName(rawName) : rawName;
     return button;
   }
 
@@ -78,15 +101,27 @@
   }
 
   function renderTags(tags) {
+    const relevantTags = tags.filter(function (tag) { return !isTechTag(tag); });
+    const techTags = tags.filter(function (tag) { return isTechTag(tag); });
     if (tagsDisplay) {
       clearNode(tagsDisplay);
-      tags.forEach(function (tag) { tagsDisplay.appendChild(createTagLink(tag)); });
-      if (!tags.length) {
+      relevantTags.forEach(function (tag) { tagsDisplay.appendChild(createTagLink(tag)); });
+      if (!relevantTags.length) {
         const empty = document.createElement('span');
         empty.className = 'muted';
         empty.textContent = emptyMainLabel;
         tagsDisplay.appendChild(empty);
       }
+    }
+    if (techTagsDisplay) {
+      clearNode(techTagsDisplay);
+      techTags.forEach(function (tag) { techTagsDisplay.appendChild(createTagLink(tag)); });
+    }
+    if (techDetails) {
+      techDetails.hidden = !techTags.length;
+    }
+    if (techSummary) {
+      techSummary.textContent = techHeadersLabel.replace('{n}', String(techTags.length));
     }
     if (editTagsList) {
       clearNode(editTagsList);
@@ -183,6 +218,92 @@
       if (tagName) loadTagHosts(tagName);
     }
   });
+
+  function initTabs() {
+    const tabButtons = Array.from(document.querySelectorAll('[data-hdt-tab]'));
+    const panels = Array.from(document.querySelectorAll('[data-hdt-panel]'));
+    if (!tabButtons.length || !panels.length) return;
+    const validTabs = tabButtons.map(function (btn) {
+      return btn.getAttribute('data-hdt-tab') || '';
+    }).filter(Boolean);
+
+    function normalizeTab(value) {
+      const clean = String(value || '').toLowerCase().replace(/^#/, '');
+      return validTabs.indexOf(clean) >= 0 ? clean : '';
+    }
+
+    function activateTab(value, updateUrl) {
+      const name = normalizeTab(value) || 'overview';
+      tabButtons.forEach(function (btn) {
+        const active = btn.getAttribute('data-hdt-tab') === name;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.tabIndex = active ? 0 : -1;
+      });
+      panels.forEach(function (panel) {
+        const active = panel.getAttribute('data-hdt-panel') === name;
+        panel.hidden = !active;
+      });
+      page.setAttribute('data-active-tab', name);
+      if (updateUrl) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('tab', name);
+          url.hash = '#' + name;
+          window.history.replaceState({ tab: name }, '', url.toString());
+        } catch (err) {
+          window.location.hash = '#' + name;
+        }
+      }
+    }
+
+    function currentUrlTab() {
+      const hashTab = normalizeTab(window.location.hash);
+      if (hashTab) return hashTab;
+      try {
+        const queryTab = new URLSearchParams(window.location.search).get('tab');
+        return normalizeTab(queryTab);
+      } catch (err) {
+        return '';
+      }
+    }
+
+    tabButtons.forEach(function (btn, index) {
+      btn.addEventListener('click', function (event) {
+        event.preventDefault();
+        activateTab(btn.getAttribute('data-hdt-tab'), true);
+      });
+      btn.addEventListener('keydown', function (event) {
+        let nextIndex = -1;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+          nextIndex = (index + 1) % tabButtons.length;
+        } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+          nextIndex = (index - 1 + tabButtons.length) % tabButtons.length;
+        } else if (event.key === 'Home') {
+          nextIndex = 0;
+        } else if (event.key === 'End') {
+          nextIndex = tabButtons.length - 1;
+        }
+        if (nextIndex < 0) return;
+        event.preventDefault();
+        const target = tabButtons[nextIndex];
+        target.focus();
+        activateTab(target.getAttribute('data-hdt-tab'), true);
+      });
+    });
+
+    const initial = currentUrlTab() || normalizeTab(page.getAttribute('data-active-tab')) || 'overview';
+    activateTab(initial, true);
+
+    window.addEventListener('hashchange', function () {
+      activateTab(currentUrlTab() || 'overview', false);
+    });
+    window.addEventListener('popstate', function () {
+      activateTab(currentUrlTab() || 'overview', false);
+    });
+  }
+
+  initTabs();
 
   let tagHostsRequest = 0;
 

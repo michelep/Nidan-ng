@@ -4,12 +4,13 @@
 #
 # SQLAlchemy ORM models defining all database tables and relationships for Nidan.ng.
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
     Column,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -105,6 +106,39 @@ class Contact(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class ContactGroup(Base):
+    __tablename__ = "contact_groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    members: Mapped[list["ContactGroupMember"]] = relationship(
+        back_populates="group", cascade="all, delete-orphan"
+    )
+
+
+class ContactGroupMember(Base):
+    __tablename__ = "contact_group_members"
+    __table_args__ = (
+        UniqueConstraint("group_id", "contact_id", name="uq_contact_group_members"),
+        Index("idx_contact_group_members_contact", "contact_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(
+        ForeignKey("contact_groups.id", ondelete="CASCADE"), nullable=False
+    )
+    contact_id: Mapped[int] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+
+    group: Mapped["ContactGroup"] = relationship(back_populates="members")
 
 
 class UserGroup(Base):
@@ -867,4 +901,71 @@ class ExecutiveReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+
+class RetentionPolicy(Base):
+    __tablename__ = "retention_policies"
+    __table_args__ = (
+        UniqueConstraint("dataset_key", name="uq_retention_policies_dataset_key"),
+        Index("idx_retention_policies_enabled", "enabled"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dataset_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    raw_retention_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    rollup_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mode: Mapped[str] = mapped_column(
+        Enum("delete", "rollup_then_delete"), default="delete", nullable=False
+    )
+    batch_size: Mapped[int] = mapped_column(Integer, default=5000, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_deleted_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class RetentionRun(Base):
+    __tablename__ = "retention_runs"
+    __table_args__ = (
+        Index("idx_retention_runs_started_at", "started_at"),
+        Index("idx_retention_runs_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    status: Mapped[str] = mapped_column(
+        Enum("running", "ok", "partial", "failed"), default="running", nullable=False
+    )
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    summary_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class MonitorCheckRollup(Base):
+    __tablename__ = "monitor_checks_rollups"
+    __table_args__ = (
+        UniqueConstraint("host_id", "monitor_id", "bucket_date", name="uq_monitor_checks_rollups_bucket"),
+        Index("idx_monitor_checks_rollups_bucket_date", "bucket_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
+    monitor_id: Mapped[int] = mapped_column(
+        ForeignKey("host_monitors.id", ondelete="CASCADE"), nullable=False
+    )
+    bucket_date: Mapped[date] = mapped_column(Date, nullable=False)
+    checks_total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    checks_ok: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    checks_failed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latency_samples: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latency_sum_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    latency_min_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_max_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 

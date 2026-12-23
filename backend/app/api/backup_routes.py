@@ -24,6 +24,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.models import ActionLog, User
+from app.retention.telemetry import backup_import_max_bytes
 
 backup_router = APIRouter(prefix="/api/v1/backup", tags=["backup"])
 
@@ -172,6 +173,21 @@ def import_database(
 ):
     if not isinstance(payload, dict) or payload.get("format") != BACKUP_FORMAT:
         raise HTTPException(status_code=400, detail="Formato backup non valido o non supportato")
+    max_bytes = backup_import_max_bytes()
+    if max_bytes > 0:
+        try:
+            payload_size = len(json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"))
+        except Exception:
+            payload_size = None
+        if payload_size is not None and payload_size > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "Backup troppo grande per il ripristino: "
+                    f"{payload_size / (1024 ** 3):.2f} GB > limite "
+                    f"{max_bytes / (1024 ** 3):.2f} GB"
+                ),
+            )
     database_payload = payload.get("database")
     if not isinstance(database_payload, dict):
         raise HTTPException(status_code=400, detail="Sezione database mancante nel backup")

@@ -1,44 +1,180 @@
 <?php
 /**
- * Vista di dettaglio di un nodo di rete di Nidan-ng.
+ * Vista cockpit di triage del nodo di rete di Nidan-ng.
  *
- * Mostra porte, storico, tecnologie, vulnerabilità e assegnazioni del nodo e consente
- * di aggiungere tag, assegnare un referente e aggiornare lo stato delle vulnerabilità.
+ * Mostra header operativo con KPI, tab condivisibili (Overview, Security & Vulns,
+ * Activity & Changes, Diagnostics), porte/daemon, vulnerabilità, storico, note e diagnostica.
  */
 
 declare(strict_types=1);
+
+use Nidan\Auth\SessionAuth;
+use Nidan\I18n\LangTools;
 
 /** @var \Nidan\ApiClient\NidanApiClient $api */
 /** @var string|null $flashSuccess */
 /** @var string|null $flashError */
 /** @var array<string, mixed> $myAcl */
 
+$t = static fn(string $text, array $params = []): string => LangTools::t($text, $params);
+$esc = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+
 $perms = (isset($myAcl['permissions']) && is_array($myAcl['permissions'])) ? $myAcl['permissions'] : [];
-$canWriteHosts = !empty($perms['hosts']['write']) || !empty($myAcl['is_admin']);
-$canWriteVulns = !empty($perms['vulnerabilities']['write']) || !empty($myAcl['is_admin']);
+$isAdmin = !empty($myAcl['is_admin']);
+$canWriteHosts = !empty($perms['hosts']['write']) || $isAdmin;
+$canWriteVulns = !empty($perms['vulnerabilities']['write']) || $isAdmin;
+$canWriteScans = !empty($perms['networks']['write']) || $isAdmin;
+$canWriteMaintenance = !empty($perms['maintenance']['write']) || $isAdmin;
 
 $criticalityLabels = [
-    'critical' => 'Critico',
-    'important' => 'Importante',
-    'relevant' => 'Rilevante',
-    'normal' => 'Normale',
-    'negligible' => 'Trascurabile',
+    'critical' => $t('Critico'),
+    'important' => $t('Importante'),
+    'relevant' => $t('Rilevante'),
+    'normal' => $t('Normale'),
+    'negligible' => $t('Trascurabile'),
 ];
 
 $riskLevelLabels = [
-    'critical' => 'Critico',
-    'danger' => 'Pericolo',
-    'warning' => 'Attenzione',
-    'normal' => 'Normale',
+    'critical' => $t('Critico'),
+    'danger' => $t('Pericolo'),
+    'warning' => $t('Attenzione'),
+    'normal' => $t('Normale'),
 ];
+
+$severityLabels = [
+    'critical' => $t('Critica'),
+    'high' => $t('Alta'),
+    'medium' => $t('Media'),
+    'low' => $t('Bassa'),
+    'info' => $t('Informativa'),
+    'none' => $t('Nessuna'),
+];
+
+$eventTypeLabels = [
+    'host_discovered' => $t('Host rilevato'),
+    'host_up' => $t('Host online'),
+    'host_down' => $t('Host offline'),
+    'host_removed' => $t('Host rimosso'),
+    'service_discovered' => $t('Servizio rilevato'),
+    'service_closed' => $t('Servizio chiuso'),
+    'service_changed' => $t('Servizio modificato'),
+    'vulnerability_discovered' => $t('Vulnerabilità rilevata'),
+    'monitor_notification' => $t('Notifica monitor'),
+    'nuclei_scan' => $t('Scansione nuclei'),
+];
+
+$portHistoryEventLabels = [
+    'opened' => $t('Porta aperta'),
+    'closed' => $t('Porta chiusa'),
+    'observed' => $t('Osservato'),
+    'daemon_changed' => $t('Daemon modificato'),
+    'banner_changed' => $t('Banner modificato'),
+];
+
+$vulnStatusLabels = [
+    'open' => $t('Aperta'),
+    'mitigated' => $t('Mitigata'),
+    'accepted_risk' => $t('Rischio accettato'),
+    'false_positive' => $t('Falso positivo'),
+    'closed' => $t('Chiusa'),
+];
+
+$maintenanceStatusLabels = [
+    'active' => $t('Attivo'),
+    'scheduled' => $t('Pianificata'),
+    'expired' => $t('Scaduta'),
+    'cancelled' => $t('Annullata'),
+];
+
+$scopeTypeLabels = [
+    'global' => $t('Globale'),
+    'host' => $t('Nodo'),
+    'network' => $t('Rete'),
+    'site' => $t('Sito'),
+    'change_request' => $t('Change Request'),
+];
+
+$snmpStatusLabels = [
+    'auth_failed' => $t('Autenticazione fallita'),
+    'timeout' => $t('Timeout'),
+    'unsupported' => $t('Non supportato'),
+    'unknown' => $t('Sconosciuto'),
+];
+
+$formatDate = static function ($raw, string $empty = '—') use ($t): string {
+    $value = trim((string)($raw ?? ''));
+    if ($value === '') {
+        return $empty;
+    }
+    try {
+        $dt = new DateTimeImmutable($value, new DateTimeZone('UTC'));
+        $dt = $dt->setTimezone(new DateTimeZone('UTC'));
+    } catch (Throwable $e) {
+        return str_replace('T', ' ', $value);
+    }
+    $months = LangTools::locale() === 'it'
+        ? [1 => 'gen', 2 => 'feb', 3 => 'mar', 4 => 'apr', 5 => 'mag', 6 => 'giu', 7 => 'lug', 8 => 'ago', 9 => 'set', 10 => 'ott', 11 => 'nov', 12 => 'dic']
+        : [1 => 'Jan', 2 => 'Feb', 3 => 'Mar', 4 => 'Apr', 5 => 'May', 6 => 'Jun', 7 => 'Jul', 8 => 'Aug', 9 => 'Sep', 10 => 'Oct', 11 => 'Nov', 12 => 'Dec'];
+    $month = $months[(int)$dt->format('n')] ?? $dt->format('M');
+    if (LangTools::locale() === 'it') {
+        return $dt->format('d') . ' ' . $month . ' ' . $dt->format('Y, H:i') . ' UTC';
+    }
+    return $month . ' ' . $dt->format('j') . ', ' . $dt->format('Y, H:i') . ' UTC';
+};
+
+$formatBucketRange = static function ($startRaw, $endRaw): string {
+    try {
+        $start = (new DateTimeImmutable((string)$startRaw, new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('UTC'));
+        $end = (new DateTimeImmutable((string)$endRaw, new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('UTC'));
+    } catch (Throwable $e) {
+        return trim((string)$startRaw . ' – ' . (string)$endRaw);
+    }
+    $months = LangTools::locale() === 'it'
+        ? [1 => 'gen', 2 => 'feb', 3 => 'mar', 4 => 'apr', 5 => 'mag', 6 => 'giu', 7 => 'lug', 8 => 'ago', 9 => 'set', 10 => 'ott', 11 => 'nov', 12 => 'dic']
+        : [1 => 'Jan', 2 => 'Feb', 3 => 'Mar', 4 => 'Apr', 5 => 'May', 6 => 'Jun', 7 => 'Jul', 8 => 'Aug', 9 => 'Sep', 10 => 'Oct', 11 => 'Nov', 12 => 'Dec'];
+    $startMonth = $months[(int)$start->format('n')] ?? $start->format('M');
+    $endMonth = $months[(int)$end->format('n')] ?? $end->format('M');
+    if (LangTools::locale() === 'it') {
+        if ($start->format('Y-m-d') === $end->format('Y-m-d')) {
+            return $start->format('d') . ' ' . $startMonth . ' ' . $start->format('Y, H:i') . '–' . $end->format('H:i') . ' UTC';
+        }
+        return $start->format('d') . ' ' . $startMonth . ' ' . $start->format('Y, H:i') . ' – '
+            . $end->format('d') . ' ' . $endMonth . ' ' . $end->format('Y, H:i') . ' UTC';
+    }
+    if ($start->format('Y-m-d') === $end->format('Y-m-d')) {
+        return $startMonth . ' ' . $start->format('j') . ', ' . $start->format('Y, H:i') . '–' . $end->format('H:i') . ' UTC';
+    }
+    return $startMonth . ' ' . $start->format('j') . ', ' . $start->format('Y, H:i') . ' – '
+        . $endMonth . ' ' . $end->format('j') . ', ' . $end->format('Y, H:i') . ' UTC';
+};
 
 $hostId = (int)($_GET['id'] ?? 0);
 $activeModal = null;
+$csrfToken = SessionAuth::csrfToken();
+$validTabs = ['overview', 'vulns', 'activity', 'diagnostics'];
+$tabRequested = strtolower(trim((string)($_GET['tab'] ?? '')));
+$activeTab = in_array($tabRequested, $validTabs, true) ? $tabRequested : 'overview';
+$uptimeWindow = strtolower(trim((string)($_GET['uptime_window'] ?? '24h')));
+if (!in_array($uptimeWindow, ['24h', '48h'], true)) {
+    $uptimeWindow = '24h';
+}
+$activityFrom = trim((string)($_GET['act_from'] ?? ''));
+$activityTo = trim((string)($_GET['act_to'] ?? ''));
+if ($tabRequested === '' && $activityFrom !== '' && $activityTo !== '') {
+    $activeTab = 'activity';
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $hostId > 0) {
     $action = (string)($_POST['action'] ?? '');
+    $postTab = strtolower(trim((string)($_POST['tab'] ?? '')));
+    if (in_array($postTab, $validTabs, true)) {
+        $activeTab = $postTab;
+    }
+    $csrfValid = SessionAuth::verifyCsrf((string)($_POST['csrf_token'] ?? ''));
 
-    if ($action === 'create_tag_and_attach') {
+    if (!$csrfValid) {
+        $flashError = $t('CSRF token non valido. Ricarica la pagina e riprova.');
+    } elseif ($action === 'create_tag_and_attach') {
         if (!$canWriteHosts) {
             $flashError = 'Non hai i permessi di scrittura sui Nodi di Rete.';
         } else {
@@ -161,6 +297,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $hostId > 0) {
                 }
             }
         }
+    } elseif ($action === 'forget_host') {
+        if (!$canWriteHosts) {
+            $flashError = $t('Non hai i permessi di scrittura sui Nodi di Rete.');
+        } else {
+            $res = $api->request('DELETE', "hosts/{$hostId}");
+            if (!empty($res['ok'])) {
+                header('Location: ?page=hosts&forgotten=1');
+                exit;
+            }
+            $flashError = $t('Errore eliminazione nodo: {error}', [
+                'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+            ]);
+            $activeModal = 'modal-edit-host';
+        }
+    } elseif ($action === 'run_scan') {
+        if (!$canWriteScans) {
+            $flashError = $t('Non hai i permessi per avviare scansioni.');
+        } else {
+            $hostLookup = $api->request('GET', "hosts/{$hostId}");
+            $hostLookupData = (!empty($hostLookup['ok']) && is_array($hostLookup['data'])) ? $hostLookup['data'] : [];
+            $lookupIp = trim((string)($hostLookupData['ip_address'] ?? ''));
+            $lookupNetworkId = (int)($hostLookupData['network_id'] ?? 0);
+            if ($lookupIp === '') {
+                $flashError = $t('Nodo non trovato.');
+            } elseif ($lookupNetworkId <= 0) {
+                $flashError = $t('Nodo senza segmento di rete associato: impossibile avviare la scansione.');
+            } else {
+                $scanRes = $api->request('POST', 'scans', [
+                    'targets' => $lookupIp,
+                    'network_id' => $lookupNetworkId,
+                    'scan_type' => 'both',
+                    'scan_mode' => 'standard',
+                ]);
+                if (!empty($scanRes['ok'])) {
+                    $jobId = (int)($scanRes['data']['job_id'] ?? 0);
+                    $flashSuccess = $jobId > 0
+                        ? $t('Scansione avviata (job #{id}).', ['id' => $jobId])
+                        : $t('Scansione avviata.');
+                } else {
+                    $flashError = $t('Errore avvio scansione: {error}', [
+                        'error' => (string)($scanRes['error'] ?? $t('errore sconosciuto')),
+                    ]);
+                }
+            }
+        }
     } elseif ($action === 'update_vuln_status') {
         if (!$canWriteVulns) {
             $flashError = 'Non hai i permessi di scrittura sulle Vulnerabilità.';
@@ -215,8 +396,8 @@ if ($historyPage > $historyTotalPages) {
     $history = $historyResult['items'];
     $historyTotal = $historyResult['total'];
 }
-$historyPageUrl = function (int $page) use ($hostId): string {
-    return '?page=host_detail&id=' . $hostId . '&hpg=' . $page;
+$historyPageUrl = function (int $page) use ($hostId, $uptimeWindow): string {
+    return '?page=host_detail&id=' . $hostId . '&tab=activity&uptime_window=' . rawurlencode($uptimeWindow) . '&hpg=' . $page . '#activity';
 };
 
 $vulnRes = $api->request('GET', "hosts/{$hostId}/vulnerabilities");
@@ -224,122 +405,1381 @@ $vulns = (!empty($vulnRes['ok']) && is_array($vulnRes['data'])) ? $vulnRes['data
 
 $contactsRes = $api->request('GET', 'contacts');
 $contacts = (!empty($contactsRes['ok']) && is_array($contactsRes['data'])) ? $contactsRes['data'] : [];
+
+$uptimeRes = $api->request('GET', "hosts/{$hostId}/uptime?window=" . rawurlencode($uptimeWindow));
+$uptime = (!empty($uptimeRes['ok']) && is_array($uptimeRes['data']) && $uptimeRes['data'] !== [])
+    ? $uptimeRes['data']
+    : [];
+$activityDetail = null;
+$activityDetailError = null;
+if ($activityFrom !== '' && $activityTo !== '') {
+    $detailQuery = http_build_query([
+        'from' => $activityFrom,
+        'to' => $activityTo,
+        'limit' => 200,
+    ]);
+    $activityDetailRes = $api->request('GET', "hosts/{$hostId}/uptime/detail?{$detailQuery}");
+    if (!empty($activityDetailRes['ok']) && is_array($activityDetailRes['data'])) {
+        $activityDetail = $activityDetailRes['data'];
+    } else {
+        $activityDetailError = (string)($activityDetailRes['error'] ?? $t('errore sconosciuto'));
+    }
+}
 ?>
-<div id="hostDetailPage" data-host-id="<?= $hostId ?>" data-active-modal="<?= htmlspecialchars((string)($activeModal ?? ''), ENT_QUOTES, 'UTF-8') ?>">
+<div id="hostDetailPage"
+     class="hdt-page"
+     data-host-id="<?= $hostId ?>"
+     data-active-modal="<?= $esc((string)($activeModal ?? '')) ?>"
+     data-active-tab="<?= $esc($activeTab) ?>"
+     data-label-tech-headers="<?= $esc($t('+{n} headers', ['n' => '{n}'])) ?>">
 <?php if ($host === null): ?>
-  <div class="card"><p class="alert alert-err">Nodo non trovato.</p></div>
+  <div class="card"><p class="alert alert-err"><?= $esc($t('Nodo non trovato.')) ?></p></div>
 <?php else: ?>
-  <div class="card">
-    <h2>Nodo: <code><?= htmlspecialchars((string)$host['ip_address'], ENT_QUOTES, 'UTF-8') ?></code></h2>
-    <p>
-      Hostname: <strong><?= htmlspecialchars((string)($host['hostname'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></strong> ·
-      Stato: <span class="badge"><?= htmlspecialchars((string)$host['status'], ENT_QUOTES, 'UTF-8') ?></span> ·
-      MAC: <code><?= htmlspecialchars((string)($host['mac_address'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></code> ·
-      Fingerprint: <code><?= htmlspecialchars((string)($host['fingerprint'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></code>
-    </p>
-    <p>
-      Ultima scansione: <strong><?= htmlspecialchars((string)($host['last_scanned_at'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></strong> ·
-      Ultima attività: <strong><?= htmlspecialchars((string)($host['last_seen_at'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></strong>
-    </p>
-    <?php $hostTagsInitial = (array)($host['tags'] ?? []); ?>
-    <div>
-      Tag:
-      <span id="hostTagsDisplay" data-empty-label="<?= htmlspecialchars(\Nidan\I18n\LangTools::t('nessuno'), ENT_QUOTES, 'UTF-8') ?>">
-        <?php if (!$hostTagsInitial): ?>
-          <span class="muted">nessuno</span>
-        <?php else: ?>
-          <?php foreach ($hostTagsInitial as $t): ?>
-            <button type="button" class="badge tag-link" data-tag-hosts="<?= htmlspecialchars((string)($t['name'] ?? ''), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars((string)($t['name'] ?? ''), ENT_QUOTES, 'UTF-8') ?></button>
-          <?php endforeach; ?>
-        <?php endif; ?>
-      </span>
-    </div>
-    <?php
-      $crit = (string)($host['criticality'] ?? 'normal');
-      $critLabel = $criticalityLabels[$crit] ?? $crit;
-    ?>
-    <p style="margin-top:10px;">
-      Rilevanza del Nodo: <span class="badge crit-<?= htmlspecialchars($crit, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($critLabel, ENT_QUOTES, 'UTF-8') ?></span>
-    </p>
-    <?php
-      $risk = (string)($host['risk_level'] ?? 'normal');
-      $riskLabel = $riskLevelLabels[$risk] ?? $risk;
-      $vulnEnabled = !empty($host['vuln_scan_enabled']);
-    ?>
-    <p style="margin-top:6px;">
-      Livello di rischio (nuclei):
-      <span class="badge risk-<?= htmlspecialchars($risk, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($riskLabel, ENT_QUOTES, 'UTF-8') ?></span>
-      · Scansione vulnerabilità:
-      <span class="badge <?= $vulnEnabled ? 'badge-up' : 'badge-down' ?>"><?= $vulnEnabled ? 'Abilitata' : 'Disabilitata' ?></span>
-    </p>
-    <?php
-      $hostMaintenance = is_array($host['maintenance'] ?? null) ? $host['maintenance'] : [];
-      $hostMaintenanceWindows = is_array($hostMaintenance['windows'] ?? null) ? $hostMaintenance['windows'] : [];
-      $hostInMaintenance = !empty($host['in_maintenance']) || !empty($hostMaintenance['in_maintenance']);
-    ?>
-    <?php if ($hostInMaintenance): ?>
-      <p class="host-maintenance-row">
-        <span class="badge badge-maintenance">
-          <i class="fa-solid fa-wrench" aria-hidden="true"></i>
-          <?= htmlspecialchars(\Nidan\I18n\LangTools::t('In maintenance'), ENT_QUOTES, 'UTF-8') ?>
-        </span>
-        <?php foreach ($hostMaintenanceWindows as $mw): ?>
-          <?php $mwId = (int)($mw['id'] ?? 0); if ($mwId <= 0) { continue; } ?>
-          <a class="badge badge-maintenance" href="?page=maintenance&amp;window_id=<?= $mwId ?>">
-            <?= htmlspecialchars((string)($mw['name'] ?? ('#' . $mwId)), ENT_QUOTES, 'UTF-8') ?>
+  <?php
+    $hostIpValue = (string)($host['ip_address'] ?? '');
+    $hostNameValue = trim((string)($host['hostname'] ?? ''));
+    $hostStatus = strtolower((string)($host['status'] ?? 'unknown'));
+    $hostStatusLabel = strtoupper($hostStatus);
+    $hostStatusClass = $hostStatus === 'up' ? 'badge-up' : ($hostStatus === 'down' ? 'badge-down' : '');
+    $externalHostIp = $hostIpValue;
+    if (filter_var($hostIpValue, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+        $externalHostIp = '[' . $hostIpValue . ']';
+    }
+    $externalNodeUrl = 'http://' . $externalHostIp;
+    $externalHostnameUrl = $hostNameValue !== '' ? 'http://' . $hostNameValue : '';
+
+    $hostMaintenance = is_array($host['maintenance'] ?? null) ? $host['maintenance'] : [];
+    $hostMaintenanceWindows = is_array($hostMaintenance['windows'] ?? null) ? $hostMaintenance['windows'] : [];
+    $hostInMaintenance = !empty($host['in_maintenance']) || !empty($hostMaintenance['in_maintenance']);
+    $firstMaintenanceWindow = $hostMaintenanceWindows[0] ?? null;
+
+    $hostTagsInitial = is_array($host['tags'] ?? null) ? $host['tags'] : [];
+    $relevantTags = [];
+    $techTags = [];
+    foreach ($hostTagsInitial as $hostTagItem) {
+        $tagNameValue = (string)($hostTagItem['name'] ?? '');
+        if (stripos($tagNameValue, 'tech:') === 0) {
+            $techTags[] = $hostTagItem;
+        } else {
+            $relevantTags[] = $hostTagItem;
+        }
+    }
+    $technologies = is_array($host['technologies'] ?? null) ? $host['technologies'] : [];
+    $hostEvents = is_array($host['events'] ?? null) ? $host['events'] : [];
+    $maintenanceHistory = is_array($host['maintenance_windows'] ?? null) ? $host['maintenance_windows'] : [];
+    $snmpDiagnostics = is_array($host['snmp_diagnostics'] ?? null) ? $host['snmp_diagnostics'] : [];
+    $ingest = is_array($host['ingest'] ?? null) ? $host['ingest'] : [];
+
+    $crit = (string)($host['criticality'] ?? 'normal');
+    $critLabel = $criticalityLabels[$crit] ?? $crit;
+    $risk = (string)($host['risk_level'] ?? 'normal');
+    $riskLabel = $riskLevelLabels[$risk] ?? $risk;
+    $vulnEnabled = !empty($host['vuln_scan_enabled']);
+
+    $openPortsCount = 0;
+    $openFilteredPortsCount = 0;
+    foreach ($ports as $portCountItem) {
+        $stateValue = (string)($portCountItem['state'] ?? '');
+        if ($stateValue === 'open') {
+            $openPortsCount++;
+        } elseif ($stateValue === 'open_filtered') {
+            $openFilteredPortsCount++;
+        }
+    }
+    $openVulnsCount = 0;
+    foreach ($vulns as $vulnCountItem) {
+        if ((string)($vulnCountItem['status'] ?? '') === 'open') {
+            $openVulnsCount++;
+        }
+    }
+    $nucleiScans = is_array($host['nuclei_scans'] ?? null) ? $host['nuclei_scans'] : [];
+    $lastNucleiScan = $nucleiScans[0] ?? null;
+
+    $siteName = trim((string)($host['site_name'] ?? ''));
+    $networkName = trim((string)($host['network_name'] ?? ''));
+    $agentName = trim((string)($host['agent_name'] ?? ''));
+    $macValue = trim((string)($host['mac_address'] ?? ''));
+    $fingerprintValue = trim((string)($host['fingerprint'] ?? ''));
+    $fingerprintDuplicated = $macValue !== '' && $fingerprintValue !== ''
+        && strcasecmp(str_replace([':', '-'], '', $macValue), str_replace([':', '-'], '', $fingerprintValue)) === 0;
+    $tabUrl = static function (string $tab) use ($hostId, $uptimeWindow): string {
+        return '?page=host_detail&id=' . $hostId . '&tab=' . $tab . '&uptime_window=' . rawurlencode($uptimeWindow) . '#' . $tab;
+    };
+  ?>
+
+  <section class="card hdt-cockpit-card" aria-label="<?= $esc($t('Cockpit del nodo')) ?>">
+    <div class="hdt-header-row">
+      <div class="hdt-header-left">
+        <h2 class="host-detail-heading">
+          <code><?= $esc($hostIpValue) ?></code>
+          <?php if ($hostNameValue !== ''): ?>
+            <span class="host-detail-sep">—</span>
+            <a class="host-detail-hostname-link" href="<?= $esc($externalHostnameUrl) ?>"
+               target="_blank" rel="noopener noreferrer"
+               title="<?= $esc($t('Apri hostname in nuova scheda')) ?>">
+              <?= $esc($hostNameValue) ?>
+            </a>
+          <?php endif; ?>
+          <a class="host-external-link" href="<?= $esc($externalNodeUrl) ?>"
+             target="_blank" rel="noopener noreferrer"
+             title="<?= $esc($t('Apri nodo via HTTP in nuova scheda')) ?>"
+             aria-label="<?= $esc($t('Apri nodo via HTTP in nuova scheda')) ?>">
+            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
           </a>
-        <?php endforeach; ?>
-      </p>
-    <?php endif; ?>
+        </h2>
+        <div class="hdt-badges">
+          <span class="badge <?= $esc($hostStatusClass) ?>"><?= $esc($hostStatusLabel) ?></span>
+          <?php if ($hostInMaintenance): ?>
+            <span class="badge badge-maintenance">
+              <i class="fa-solid fa-wrench" aria-hidden="true"></i>
+              <?= $esc($t('In maintenance')) ?>
+            </span>
+            <?php foreach ($hostMaintenanceWindows as $mw): ?>
+              <?php $mwId = (int)($mw['id'] ?? 0); if ($mwId <= 0) { continue; } ?>
+              <a class="badge badge-maintenance" href="?page=maintenance&amp;window_id=<?= $mwId ?>">
+                <?= $esc((string)($mw['name'] ?? ('#' . $mwId))) ?>
+              </a>
+            <?php endforeach; ?>
+          <?php endif; ?>
+          <span class="badge crit-<?= $esc($crit) ?>"><?= $esc($critLabel) ?></span>
+        </div>
+      </div>
+      <div class="hdt-header-actions">
+        <?php if ($canWriteHosts): ?>
+          <button type="button" class="btn btn-primary btn-sm" data-open-modal="modal-edit-host">
+            <i class="fa-solid fa-pen" aria-hidden="true"></i> <?= $esc($t('Modifica')) ?>
+          </button>
+        <?php endif; ?>
+        <?php if ($canWriteScans): ?>
+          <form method="post" class="inline-form">
+            <input type="hidden" name="action" value="run_scan">
+            <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+            <input type="hidden" name="tab" value="<?= $esc($activeTab) ?>">
+            <button type="submit" class="btn btn-sm">
+              <i class="fa-solid fa-play" aria-hidden="true"></i> <?= $esc($t('Avvia scansione')) ?>
+            </button>
+          </form>
+        <?php endif; ?>
+        <?php if ($canWriteMaintenance): ?>
+          <a class="btn btn-sm" href="?page=maintenance&amp;new_host_id=<?= $hostId ?>">
+            <i class="fa-solid fa-bell-slash" aria-hidden="true"></i> <?= $esc($t('Mute / Manutenzione')) ?>
+          </a>
+        <?php endif; ?>
+      </div>
+    </div>
+
+    <div class="hdt-kpi-strip" aria-label="<?= $esc($t('Indicatori operativi del nodo')) ?>">
+      <div class="hdt-kpi">
+        <div class="hdt-kpi-label"><?= $esc($t('Ultima scansione')) ?></div>
+        <div class="hdt-kpi-value"><?= $esc($formatDate($host['last_scanned_at'] ?? null, $t('Non scansionato'))) ?></div>
+      </div>
+      <div class="hdt-kpi">
+        <div class="hdt-kpi-label"><?= $esc($t('Ultima attività')) ?></div>
+        <div class="hdt-kpi-value"><?= $esc($formatDate($host['last_seen_at'] ?? null)) ?></div>
+      </div>
+      <div class="hdt-kpi">
+        <div class="hdt-kpi-label"><?= $esc($t('Porte aperte')) ?></div>
+        <div class="hdt-kpi-value">
+          <?= (int)$openPortsCount ?>
+          <?php if ($openFilteredPortsCount > 0): ?>
+            <span class="muted">+ <?= (int)$openFilteredPortsCount ?> open|filtered</span>
+          <?php endif; ?>
+        </div>
+      </div>
+      <div class="hdt-kpi">
+        <div class="hdt-kpi-label"><?= $esc($t('Rischio / Vuln')) ?></div>
+        <div class="hdt-kpi-value">
+          <span class="badge risk-<?= $esc($risk) ?>"><?= $esc($riskLabel) ?></span>
+          <span class="muted">· <?= (int)$openVulnsCount ?> <?= $esc($t('aperte')) ?></span>
+        </div>
+      </div>
+      <div class="hdt-kpi">
+        <div class="hdt-kpi-label"><?= $esc($t('Agente / Sito')) ?></div>
+        <div class="hdt-kpi-value">
+          <?= $esc($agentName !== '' ? $agentName : $t('Nessun agente')) ?>
+          <span class="muted">·</span>
+          <?= $esc($siteName !== '' ? $siteName : $t('Nessun sito')) ?>
+        </div>
+      </div>
+    </div>
+
+    <div class="hdt-identity-meta">
+      <span title="<?= $esc($t('Fingerprint completo') . ': ' . ($fingerprintValue !== '' ? $fingerprintValue : '—')) ?>">
+        MAC: <code><?= $esc($macValue !== '' ? $macValue : '—') ?></code>
+      </span>
+      <?php if ($fingerprintValue !== '' && !$fingerprintDuplicated): ?>
+        <span><?= $esc($t('Fingerprint')) ?>: <code title="<?= $esc($fingerprintValue) ?>"><?= $esc(mb_strimwidth($fingerprintValue, 0, 48, '…', 'UTF-8')) ?></code></span>
+      <?php endif; ?>
+      <?php if (!empty($host['os_guess'])): ?>
+        <span><?= $esc($t('Sistema operativo')) ?>: <?= $esc((string)$host['os_guess']) ?></span>
+      <?php endif; ?>
+    </div>
+  </section>
+
+  <div class="hdt-tabs" role="tablist" aria-label="<?= $esc($t('Sezioni del nodo')) ?>">
+    <?php
+      $tabs = [
+          'overview' => $t('Overview'),
+          'vulns' => $t('Security & Vulns'),
+          'activity' => $t('Activity & Changes'),
+          'diagnostics' => $t('Diagnostics'),
+      ];
+      foreach ($tabs as $tabKey => $tabLabel):
+        $isActive = ($activeTab === $tabKey);
+    ?>
+      <a id="tab-<?= $esc($tabKey) ?>"
+         class="hdt-tab<?= $isActive ? ' is-active' : '' ?>"
+         role="tab"
+         aria-selected="<?= $isActive ? 'true' : 'false' ?>"
+         aria-controls="<?= $esc($tabKey) ?>"
+         tabindex="<?= $isActive ? '0' : '-1' ?>"
+         data-hdt-tab="<?= $esc($tabKey) ?>"
+         href="<?= $esc($tabUrl($tabKey)) ?>">
+        <?= $esc($tabLabel) ?>
+      </a>
+    <?php endforeach; ?>
   </div>
 
+  <section id="overview" class="hdt-panel" role="tabpanel" aria-labelledby="tab-overview"
+           data-hdt-panel="overview" <?= $activeTab === 'overview' ? '' : 'hidden' ?>>
+    <?php
+      $uptimeBuckets = is_array($uptime['buckets'] ?? null) ? $uptime['buckets'] : [];
+      $uptimePct = $uptime['uptime_percent'] ?? null;
+      $coveragePct = $uptime['coverage_percent'] ?? null;
+      $coveredBuckets = (int)($uptime['covered_buckets'] ?? 0);
+      $totalBuckets = (int)($uptime['total_buckets'] ?? 96);
+      $checksTotal = (int)($uptime['checks_total'] ?? 0);
+      $flapCount = (int)($uptime['flap_count'] ?? 0);
+      $lastUptimeStatus = strtolower((string)($uptime['last_status'] ?? ''));
+      $lastChangeAt = $uptime['last_change_at'] ?? null;
+      $latencyAvg = $uptime['latency_avg_ms'] ?? null;
+      $latencyP95 = $uptime['latency_p95_ms'] ?? null;
+      $maintBuckets = (int)($uptime['maintenance_buckets'] ?? 0);
+      $uptimeMaintNames = is_array($uptime['maintenance_windows'] ?? null) ? $uptime['maintenance_windows'] : [];
+      $uptimeRangeStart = (string)($uptime['range_start'] ?? '');
+      $uptimeRangeEnd = (string)($uptime['range_end'] ?? '');
+      $uptimeStatusLabels = [
+          'up' => $t('UP'),
+          'degraded' => $t('DEGRADED'),
+          'down' => $t('DOWN'),
+          'no_data' => $t('NO_DATA'),
+      ];
+      $uptimeStatusClasses = [
+          'up' => 'avail-up',
+          'degraded' => 'avail-degraded',
+          'down' => 'avail-down',
+          'no_data' => 'avail-nodata',
+      ];
+    ?>
+    <div class="card hdt-uptime-card" id="uptimeWidget">
+      <div class="hdt-uptime-header">
+        <div class="hdt-uptime-headline">
+          <h3><?= $esc($t('Uptime')) ?> <span class="muted"><?= $esc($uptimeWindow) ?></span></h3>
+          <div class="hdt-uptime-summary">
+            <span class="hdt-uptime-percent tabular-nums"><?= $uptimePct !== null ? $esc(number_format((float)$uptimePct, 1)) . '%' : '—' ?></span>
+            <span class="muted">
+              <?= $esc($t('Copertura')) ?>:
+              <span class="tabular-nums"><?= $coveredBuckets ?>/<?= $totalBuckets ?></span> <?= $esc($t('check')) ?>
+              <?php if ($coveragePct !== null): ?>
+                <span class="tabular-nums">(<?= $esc(number_format((float)$coveragePct, 1)) ?>%)</span>
+              <?php endif; ?>
+            </span>
+            <?php if ($lastUptimeStatus !== ''): ?>
+              <span class="badge <?= $lastUptimeStatus === 'up' ? 'badge-up' : ($lastUptimeStatus === 'down' ? 'badge-down' : '') ?>">
+                <?= $esc($uptimeStatusLabels[$lastUptimeStatus] ?? strtoupper($lastUptimeStatus)) ?>
+              </span>
+            <?php endif; ?>
+            <?php if ($maintBuckets > 0): ?>
+              <span class="badge hdt-badge-maint" title="<?= $esc(implode(', ', array_map('strval', $uptimeMaintNames))) ?>">
+                <?= $esc($t('MAINT')) ?> <?= (int)$maintBuckets ?>
+              </span>
+            <?php endif; ?>
+          </div>
+          <div class="hdt-uptime-meta muted">
+            <?= $esc($t('Ultimo cambio stato')) ?>:
+            <span class="tabular-nums"><?= $esc($formatDate($lastChangeAt, '—')) ?></span>
+            <?php if ($uptimeMaintNames): ?>
+              · <?= $esc($t('Finestre di manutenzione')) ?>: <?= $esc(implode(', ', array_map('strval', $uptimeMaintNames))) ?>
+            <?php endif; ?>
+          </div>
+        </div>
+        <div class="toolbar-row hdt-uptime-actions">
+          <div class="hdt-window-switch" role="group" aria-label="<?= $esc($t('Finestra uptime')) ?>">
+            <a class="btn btn-sm <?= $uptimeWindow === '24h' ? 'btn-primary' : '' ?>"
+               href="?page=host_detail&amp;id=<?= $hostId ?>&amp;tab=overview&amp;uptime_window=24h#overview"
+               aria-pressed="<?= $uptimeWindow === '24h' ? 'true' : 'false' ?>">24h</a>
+            <a class="btn btn-sm <?= $uptimeWindow === '48h' ? 'btn-primary' : '' ?>"
+               href="?page=host_detail&amp;id=<?= $hostId ?>&amp;tab=overview&amp;uptime_window=48h#overview"
+               aria-pressed="<?= $uptimeWindow === '48h' ? 'true' : 'false' ?>">48h</a>
+          </div>
+          <a class="btn btn-sm" href="?page=host_detail&amp;id=<?= $hostId ?>&amp;tab=activity&amp;uptime_window=<?= $esc($uptimeWindow) ?>#activity">
+            <?= $esc($t('Vai ad Activity')) ?>
+          </a>
+        </div>
+      </div>
+
+      <?php if (!$uptimeBuckets): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessun dato di monitoraggio disponibile per il nodo.')) ?></p>
+        </div>
+      <?php else: ?>
+        <?php if ($checksTotal === 0): ?>
+          <p class="muted hdt-uptime-empty"><?= $esc($t('Nessun check di monitoraggio nel periodo selezionato.')) ?></p>
+        <?php endif; ?>
+        <div class="availability-history hdt-uptime-strip" role="list" aria-label="<?= $esc($t('Storico disponibilità')) ?>">
+          <?php foreach ($uptimeBuckets as $bucket): ?>
+            <?php
+              $bucketStatus = strtolower((string)($bucket['status'] ?? 'no_data'));
+              if (!isset($uptimeStatusClasses[$bucketStatus])) {
+                  $bucketStatus = 'no_data';
+              }
+              $bucketStart = (string)($bucket['start'] ?? '');
+              $bucketEnd = (string)($bucket['end'] ?? '');
+              $bucketStatusClass = $uptimeStatusClasses[$bucketStatus];
+              $bucketCheckCount = (int)($bucket['check_count'] ?? 0);
+              $bucketOkCount = (int)($bucket['ok_count'] ?? 0);
+              $bucketFailCount = (int)($bucket['fail_count'] ?? 0);
+              $bucketHasMaint = !empty($bucket['maintenance']);
+              $bucketMaintNames = is_array($bucket['maintenance_windows'] ?? null) ? $bucket['maintenance_windows'] : [];
+              $bucketSnmp = is_array($bucket['snmp_statuses'] ?? null) ? $bucket['snmp_statuses'] : [];
+              $tipParts = [
+                  $formatBucketRange($bucketStart, $bucketEnd),
+                  $uptimeStatusLabels[$bucketStatus] ?? strtoupper($bucketStatus),
+                  $bucketCheckCount . ' ' . $t('check'),
+              ];
+              if ($bucketCheckCount > 0) {
+                  $tipParts[] = $bucketOkCount . ' OK / ' . $bucketFailCount . ' KO';
+              }
+              if (!empty($bucket['reason'])) {
+                  $tipParts[] = $t('Motivo') . ': ' . (string)$bucket['reason'];
+              }
+              if ($bucketSnmp) {
+                  $tipParts[] = 'SNMP: ' . implode(', ', array_map('strval', $bucketSnmp));
+              }
+              if ($bucketHasMaint) {
+                  $tipParts[] = $t('Manutenzione') . ': ' . implode(', ', array_map('strval', $bucketMaintNames));
+              }
+              $tipText = implode(' · ', array_values(array_filter($tipParts, static fn($v) => $v !== '')));
+              $bucketIsAnomaly = $bucketStatus !== 'up' || $bucketHasMaint;
+              $cellClasses = 'avail-cell hdt-avail-cell ' . $bucketStatusClass . ($bucketHasMaint ? ' avail-maint' : '');
+              $cellTitle = $tipText;
+              $cellAria = $tipText;
+            ?>
+            <?php if ($bucketIsAnomaly): ?>
+              <a class="<?= $esc($cellClasses) ?>"
+                 href="?page=host_detail&amp;id=<?= $hostId ?>&amp;tab=activity&amp;uptime_window=<?= $esc($uptimeWindow) ?>&amp;act_from=<?= rawurlencode($bucketStart) ?>&amp;act_to=<?= rawurlencode($bucketEnd) ?>#activity"
+                 role="listitem"
+                 title="<?= $esc($cellTitle) ?>"
+                 aria-label="<?= $esc($cellAria) ?>"
+                 data-avail-status="<?= $esc($bucketStatus) ?>"
+                 data-avail-start="<?= $esc($bucketStart) ?>"
+                 data-avail-end="<?= $esc($bucketEnd) ?>"></a>
+            <?php else: ?>
+              <span class="<?= $esc($cellClasses) ?>"
+                    role="listitem"
+                    tabindex="0"
+                    title="<?= $esc($cellTitle) ?>"
+                    aria-label="<?= $esc($cellAria) ?>"
+                    data-avail-status="<?= $esc($bucketStatus) ?>"></span>
+            <?php endif; ?>
+          <?php endforeach; ?>
+        </div>
+        <div class="availability-range muted hdt-uptime-range">
+          <span><?= $esc($formatDate($uptimeRangeStart)) ?></span>
+          <span><?= $esc($formatDate($uptimeRangeEnd)) ?></span>
+        </div>
+        <div class="hdt-uptime-kpis">
+          <div class="hdt-kpi">
+            <div class="hdt-kpi-label"><?= $esc($t('Flap / transizioni')) ?></div>
+            <div class="hdt-kpi-value tabular-nums"><?= (int)$flapCount ?></div>
+          </div>
+          <div class="hdt-kpi">
+            <div class="hdt-kpi-label"><?= $esc($t('Latenza media')) ?></div>
+            <div class="hdt-kpi-value tabular-nums"><?= $latencyAvg !== null ? $esc(number_format((float)$latencyAvg, 1)) . ' ms' : '—' ?></div>
+          </div>
+          <div class="hdt-kpi">
+            <div class="hdt-kpi-label"><?= $esc($t('Latenza p95')) ?></div>
+            <div class="hdt-kpi-value tabular-nums"><?= $latencyP95 !== null ? (int)$latencyP95 . ' ms' : '—' ?></div>
+          </div>
+          <div class="hdt-kpi">
+            <div class="hdt-kpi-label"><?= $esc($t('Check totali')) ?></div>
+            <div class="hdt-kpi-value tabular-nums"><?= (int)$checksTotal ?></div>
+          </div>
+        </div>
+        <p class="muted hdt-uptime-hint">
+          <?= $esc($t('Le celle senza dati sono escluse dal calcolo uptime. La manutenzione è un indicatore non bloccante e non maschera lo stato DOWN reale.')) ?>
+        </p>
+      <?php endif; ?>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Ownership & Context')) ?></h3>
+      <h4 class="hdt-subheading"><?= $esc($t('Utenti e Referenti Assegnati')) ?></h4>
+      <?php $hostAssignments = is_array($host['assignments'] ?? null) ? $host['assignments'] : []; ?>
+      <?php $responsibilityLabels = [
+          'technical' => $t('Referente Tecnico'),
+          'administrative' => $t('Referente Amministrativo'),
+          'assignee' => $t('Assegnatario'),
+      ]; ?>
+      <?php $assignmentKindLabels = [
+          'user' => $t('Utente Sistema'),
+          'contact' => $t('Referente'),
+          'group' => $t('Gruppo'),
+      ]; ?>
+      <?php if (!$hostAssignments): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessun utente o referente assegnato a questo nodo.')) ?></p>
+          <?php if ($canWriteHosts): ?>
+            <div class="toolbar-row">
+              <button type="button" class="btn btn-sm btn-primary" data-open-modal="modal-assign-contact">
+                <?= $esc($t('Assegna Referente / Assegnatario')) ?>
+              </button>
+            </div>
+          <?php endif; ?>
+        </div>
+      <?php else: ?>
+        <div class="host-assignments-wrap">
+          <table class="host-assignments-table">
+            <thead>
+              <tr>
+                <th><?= $esc($t('Responsabilità')) ?></th>
+                <th><?= $esc($t('Tipo')) ?></th>
+                <th><?= $esc($t('Assegnatario')) ?></th>
+                <th>Email</th>
+                <th><?= $esc($t('Note')) ?></th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($hostAssignments as $ha): ?>
+                <?php
+                  $haKind = (string)($ha['assignment_kind'] ?? '');
+                  $haResp = (string)($ha['responsibility'] ?? 'assignee');
+                  $haName = '';
+                  $haEmail = '';
+                  if ($haKind === 'user') {
+                      $haName = (string)($ha['user_name'] ?? '');
+                      $haEmail = (string)($ha['user_email'] ?? '');
+                  } elseif ($haKind === 'contact') {
+                      $haName = (string)($ha['contact_name'] ?? '');
+                      $haEmail = (string)($ha['contact_email'] ?? '');
+                  } elseif ($haKind === 'group') {
+                      $haName = (string)($ha['group_name'] ?? '');
+                  }
+                  if ($haName === '') {
+                      $fallbackId = (int)($ha[$haKind . '_id'] ?? 0);
+                      $haName = $fallbackId > 0 ? ('#' . $fallbackId) : '—';
+                  }
+                ?>
+                <tr>
+                  <td><span class="badge"><?= $esc($responsibilityLabels[$haResp] ?? $haResp) ?></span></td>
+                  <td><?= $esc($assignmentKindLabels[$haKind] ?? $haKind) ?></td>
+                  <td><strong><?= $esc($haName) ?></strong></td>
+                  <td><?= $haEmail !== '' ? $esc($haEmail) : '<span class="muted">—</span>' ?></td>
+                  <td class="muted"><?= $esc((string)($ha['notes'] ?? '—')) ?></td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+
+      <div class="hdt-context-grid">
+        <div>
+          <h4 class="hdt-subheading"><?= $esc($t('Contesto')) ?></h4>
+          <dl class="hdt-kv-list">
+            <dt><?= $esc($t('Rilevanza del Nodo')) ?></dt>
+            <dd><span class="badge crit-<?= $esc($crit) ?>"><?= $esc($critLabel) ?></span></dd>
+            <dt><?= $esc($t('Sistema operativo')) ?></dt>
+            <dd><?= $esc(!empty($host['os_guess']) ? (string)$host['os_guess'] : '—') ?></dd>
+            <dt><?= $esc($t('Ruolo dispositivo')) ?></dt>
+            <dd><?= $esc(!empty($host['device_role']) ? (string)$host['device_role'] : '—') ?></dd>
+            <dt><?= $esc($t('Rete')) ?></dt>
+            <dd><?= $esc($networkName !== '' ? $networkName : '—') ?></dd>
+            <dt><?= $esc($t('Sito')) ?></dt>
+            <dd><?= $esc($siteName !== '' ? $siteName : '—') ?></dd>
+            <dt><?= $esc($t('Agente')) ?></dt>
+            <dd><?= $esc($agentName !== '' ? $agentName : '—') ?></dd>
+          </dl>
+        </div>
+        <div>
+          <div class="section-header-between hdt-notes-heading">
+            <h4 class="hdt-subheading"><?= $esc($t('Note del Nodo')) ?></h4>
+            <?php if ($canWriteHosts): ?>
+              <button type="button" class="btn btn-sm" data-open-modal="modal-add-note"><?= $esc($t('Aggiungi Nota')) ?></button>
+            <?php endif; ?>
+          </div>
+          <?php $hostNotes = is_array($host['notes'] ?? null) ? $host['notes'] : []; ?>
+          <?php if (!$hostNotes): ?>
+            <div class="hdt-empty-state">
+              <p class="muted"><?= $esc($t('Nessuna nota registrata per questo nodo.')) ?></p>
+              <?php if ($canWriteHosts): ?>
+                <button type="button" class="btn btn-sm btn-primary" data-open-modal="modal-add-note"><?= $esc($t('Aggiungi Nota')) ?></button>
+              <?php endif; ?>
+            </div>
+          <?php else: ?>
+            <div class="hdt-notes-list">
+              <?php foreach ($hostNotes as $hn): ?>
+                <div class="hdt-note-item">
+                  <div class="muted hdt-note-meta">
+                    <?= $esc($formatDate($hn['created_at'] ?? null)) ?> ·
+                    <?= $esc((string)($hn['author_name'] ?? '-')) ?>
+                  </div>
+                  <div><?= nl2br($esc((string)($hn['note'] ?? ''))) ?></div>
+                </div>
+              <?php endforeach; ?>
+            </div>
+          <?php endif; ?>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Exposure & Tech')) ?></h3>
+      <div class="hdt-tag-section">
+        <h4 class="hdt-subheading"><?= $esc($t('Tag rilevanti')) ?></h4>
+        <div class="hdt-tag-cloud">
+          <span id="hostTagsDisplay" data-empty-label="<?= $esc($t('Nessun tag rilevante.')) ?>">
+            <?php if (!$relevantTags): ?>
+              <span class="muted"><?= $esc($t('Nessun tag rilevante.')) ?></span>
+            <?php else: ?>
+              <?php foreach ($relevantTags as $rt): ?>
+                <?php $rtName = (string)($rt['name'] ?? ''); ?>
+                <button type="button" class="badge tag-link" data-tag-hosts="<?= $esc($rtName) ?>" title="<?= $esc($rtName) ?>"><?= $esc($rtName) ?></button>
+              <?php endforeach; ?>
+            <?php endif; ?>
+          </span>
+          <details class="hdt-tech-details" id="hostTechDetails" <?= $techTags ? '' : 'hidden' ?>>
+            <summary>
+              <span class="badge hdt-tech-chip" id="hostTechSummary"><?= $esc($t('+{n} headers', ['n' => count($techTags)])) ?></span>
+            </summary>
+            <div class="hdt-tag-cloud" id="hostTechTagsDisplay">
+              <?php foreach ($techTags as $tt): ?>
+                <?php $ttName = (string)($tt['name'] ?? ''); ?>
+                <button type="button" class="badge tag-link hdt-tech-tag" data-tag-hosts="<?= $esc($ttName) ?>" title="<?= $esc($ttName) ?>">
+                  <?= $esc(preg_replace('/^tech:/i', '', $ttName) ?? $ttName) ?>
+                </button>
+              <?php endforeach; ?>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <h4 class="hdt-subheading"><?= $esc($t('Tecnologie rilevate')) ?></h4>
+      <?php if (!$technologies): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessuna tecnologia rilevata per questo nodo.')) ?></p>
+        </div>
+      <?php else: ?>
+        <div class="hdt-table-wrap">
+          <table class="hdt-tech-table">
+            <thead>
+              <tr>
+                <th><?= $esc($t('Tecnologia')) ?></th>
+                <th><?= $esc($t('Vendor')) ?></th>
+                <th><?= $esc($t('Versione')) ?></th>
+                <th><?= $esc($t('Sorgente')) ?></th>
+                <th><?= $esc($t('Confidenza')) ?></th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($technologies as $techItem): ?>
+                <tr>
+                  <td><strong><?= $esc((string)($techItem['name'] ?? '—')) ?></strong></td>
+                  <td><?= $esc((string)($techItem['vendor'] ?? '—')) ?></td>
+                  <td><?= $esc((string)($techItem['detected_version'] ?? '—')) ?></td>
+                  <td class="muted"><?= $esc((string)($techItem['source'] ?? '—')) ?></td>
+                  <td class="muted"><?= $esc((string)($techItem['confidence'] ?? '—')) ?></td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Porte & Daemon Rilevati')) ?></h3>
+      <?php
+        $portDiagnosticText = static function (array $port) use ($t): string {
+            $codes = is_array($port['fingerprint_diagnostic']['codes'] ?? null)
+                ? $port['fingerprint_diagnostic']['codes']
+                : [];
+            $labels = [];
+            foreach ($codes as $code) {
+                $label = match ((string)$code) {
+                    'port_service_mismatch' => $t('Il servizio/daemon non corrisponde alla porta tipica'),
+                    'dns_proxy_possible' => $t('Possibile NAT/redirect o DNS proxy'),
+                    'host_fingerprint_conflict' => $t('Fingerprint in conflitto con il contesto dell\'host'),
+                    default => (string)$code,
+                };
+                if ($label !== '' && !in_array($label, $labels, true)) {
+                    $labels[] = $label;
+                }
+            }
+            return implode(' · ', $labels);
+        };
+      ?>
+      <div class="ports-table-wrap">
+        <table class="ports-table">
+          <thead>
+            <tr>
+              <th><?= $esc($t('Porta')) ?></th>
+              <th><?= $esc($t('Stato')) ?></th>
+              <th><?= $esc($t('Servizio')) ?></th>
+              <th><?= $esc($t('Daemon & Versione')) ?></th>
+              <th><?= $esc($t('Banner')) ?></th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($ports as $p): ?>
+              <?php
+                $portState = (string)($p['state'] ?? 'open');
+                $portStateLabel = $portState === 'open_filtered' ? 'open|filtered' : $portState;
+                $portStateClass = $portState === 'open' ? 'badge-up' : ($portState === 'closed' ? 'badge-down' : '');
+                $portService = (string)($p['service_name'] ?? '');
+                $portDaemon = trim((string)($p['daemon_name'] ?? '') . ' ' . (string)($p['daemon_version'] ?? ''));
+                $bannerRaw = preg_replace('/[\x00-\x1F\x7F]/', ' ', (string)($p['banner_raw'] ?? '')) ?? '';
+                $bannerRaw = preg_replace('/\s+/', ' ', $bannerRaw) ?? $bannerRaw;
+                $bannerKind = (string)($p['banner_kind'] ?? ($bannerRaw !== '' ? 'text' : 'none'));
+                $bannerPreview = (string)($p['banner_preview'] ?? mb_substr(trim($bannerRaw), 0, 180));
+                $bannerHex = (string)($p['banner_hex_preview'] ?? '');
+                $bannerSize = $p['banner_binary_size'] ?? null;
+                $bannerTruncated = !empty($p['banner_truncated']);
+                $diagText = $portDiagnosticText($p);
+              ?>
+              <tr>
+                <td><code><?= $esc(strtoupper((string)($p['protocol'] ?? '')) . '/' . (int)($p['port_number'] ?? 0)) ?></code></td>
+                <td>
+                  <span class="badge <?= $portStateClass ?>"><?= $esc($portStateLabel) ?></span>
+                </td>
+                <td>
+                  <?= $portService !== '' ? $esc($portService) : '<span class="muted">—</span>' ?>
+                  <?php if ($diagText !== ''): ?>
+                    <span class="badge fingerprint-warning"
+                          title="<?= $esc($diagText) ?>"
+                          aria-label="<?= $esc($t('Fingerprint sospetto') . ': ' . $diagText) ?>">
+                      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                      <?= $esc($t('Fingerprint sospetto')) ?>
+                    </span>
+                  <?php endif; ?>
+                </td>
+                <td><?= $portDaemon !== '' ? $esc($portDaemon) : '<span class="muted">—</span>' ?></td>
+                <td>
+                  <?php if ($bannerKind === 'none' || ($bannerKind !== 'binary' && $bannerRaw === '')): ?>
+                    <span class="muted">—</span>
+                  <?php elseif ($bannerKind === 'binary'): ?>
+                    <details class="banner-details">
+                      <summary>
+                        <span class="badge banner-badge banner-binary"><?= $esc($t('payload binario')) ?></span>
+                        <?php if ($bannerSize !== null): ?><span class="muted">(<?= (int)$bannerSize ?> B)</span><?php endif; ?>
+                      </summary>
+                      <div class="banner-expand">
+                        <div class="muted"><?= $esc($t('estratto hex (troncato)')) ?></div>
+                        <pre class="banner-pre"><?= $esc($bannerHex !== '' ? $bannerHex : '—') ?></pre>
+                      </div>
+                    </details>
+                  <?php else: ?>
+                    <details class="banner-details">
+                      <summary>
+                        <span class="badge banner-badge"><?= $esc($t('risposta grezza')) ?></span>
+                        <code class="banner-preview"><?= $esc($bannerPreview) ?></code>
+                      </summary>
+                      <div class="banner-expand">
+                        <div class="muted">
+                          <?= $esc($t('estratto testuale (troncato)')) ?>
+                          <?php if ($bannerTruncated): ?> · <?= $esc($t('troncato')) ?><?php endif; ?>
+                        </div>
+                        <pre class="banner-pre"><?= $esc($bannerRaw) ?></pre>
+                      </div>
+                    </details>
+                  <?php endif; ?>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+            <?php if (!$ports): ?><tr><td colspan="5" class="muted"><?= $esc($t('Nessuna porta rilevata.')) ?></td></tr><?php endif; ?>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="vulns" class="hdt-panel" role="tabpanel" aria-labelledby="tab-vulns"
+           data-hdt-panel="vulns" <?= $activeTab === 'vulns' ? '' : 'hidden' ?>>
+    <div class="card">
+      <div class="section-header-between">
+        <div>
+          <h3 style="margin:0;"><?= $esc($t('Security & Vulns')) ?></h3>
+          <p class="muted" style="margin:4px 0 0;"><?= $esc($t('Postura di sicurezza, scansioni nuclei e vulnerabilità correlate al nodo.')) ?></p>
+        </div>
+        <a class="btn btn-sm" href="?page=vulnerabilities&amp;host_id=<?= $hostId ?>">
+          <?= $esc($t('Apri vista vulnerabilità')) ?>
+        </a>
+      </div>
+
+      <div class="hdt-security-status">
+        <div class="hdt-security-status-item">
+          <span class="hdt-kpi-label"><?= $esc($t('Rischio (nuclei)')) ?></span>
+          <span class="badge risk-<?= $esc($risk) ?>"><?= $esc($riskLabel) ?></span>
+        </div>
+        <div class="hdt-security-status-item">
+          <span class="hdt-kpi-label"><?= $esc($t('Scansione vulnerabilità (nuclei)')) ?></span>
+          <span class="badge <?= $vulnEnabled ? 'badge-up' : 'badge-down' ?>">
+            <?= $esc($vulnEnabled ? $t('Abilitata') : $t('Disabilitata')) ?>
+          </span>
+        </div>
+        <div class="hdt-security-status-item">
+          <span class="hdt-kpi-label"><?= $esc($t('Ultima scansione nuclei')) ?></span>
+          <span class="tabular-nums"><?= $esc($formatDate($lastNucleiScan['created_at'] ?? null, $t('Nessuna scansione'))) ?></span>
+        </div>
+      </div>
+
+      <?php if (!$vulnEnabled): ?>
+        <div class="hdt-hint hdt-hint-warning">
+          <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+          <span><?= $esc($t('Scansione vulnerabilità disabilitata per questo nodo: le scansioni nuclei non vengono eseguite. Abilitala da Modifica → Abilita scansione vulnerabilità (nuclei).')) ?></span>
+          <?php if ($canWriteHosts): ?>
+            <button type="button" class="btn btn-sm" data-open-modal="modal-edit-host"><?= $esc($t('Modifica')) ?></button>
+          <?php endif; ?>
+        </div>
+      <?php else: ?>
+        <div class="hdt-hint">
+          <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+          <span><?= $esc($t('Scansione vulnerabilità abilitata: i risultati nuclei vengono aggiornati durante le scansioni del nodo.')) ?></span>
+        </div>
+      <?php endif; ?>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Vulnerabilità del Nodo')) ?></h3>
+      <div class="hdt-table-wrap">
+        <table class="hdt-vuln-table">
+          <thead>
+            <tr>
+              <th>CVE</th>
+              <th><?= $esc($t('Titolo')) ?></th>
+              <th><?= $esc($t('Severità')) ?></th>
+              <th><?= $esc($t('Stato')) ?></th>
+              <?php if ($canWriteVulns): ?><th><?= $esc($t('Aggiorna')) ?></th><?php endif; ?>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($vulns as $v): ?>
+              <?php
+                $vulnCve = (string)($v['cve_id'] ?? '');
+                $vulnSeverity = strtolower((string)($v['severity'] ?? 'none'));
+                $vulnStatus = (string)($v['status'] ?? 'open');
+                $isKevFinding = !empty($v['is_kev']);
+              ?>
+              <tr>
+                <td>
+                  <?php if ($vulnCve !== ''): ?>
+                    <a href="?page=intel&amp;q=<?= urlencode($vulnCve) ?>#cve-feed" title="<?= $esc($t('Apri in Intel')) ?>">
+                      <code><?= $esc($vulnCve) ?></code>
+                    </a>
+                  <?php else: ?>
+                    <span class="muted">—</span>
+                  <?php endif; ?>
+                  <?php if ($isKevFinding): ?>
+                    <span class="badge badge-kev">KEV</span>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <?= $esc((string)($v['title'] ?? '—')) ?>
+                  <?php if (!empty($v['evidence'])): ?>
+                    <br><span class="muted"><?= $esc((string)$v['evidence']) ?></span>
+                  <?php endif; ?>
+                  <?php if ($isKevFinding && !empty($v['kev_ransomware'])): ?>
+                    <br><span class="muted">Ransomware: <?= $esc((string)$v['kev_ransomware']) ?></span>
+                  <?php endif; ?>
+                  <?php if ($isKevFinding && !empty($v['kev_due_date'])): ?>
+                    <br><span class="muted">KEV due: <?= $esc($formatDate($v['kev_due_date'])) ?></span>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <span class="badge sev-<?= $esc($vulnSeverity) ?>"><?= $esc($severityLabels[$vulnSeverity] ?? strtoupper($vulnSeverity)) ?></span>
+                  <?php if (isset($v['cvss_score']) && $v['cvss_score'] !== null): ?>
+                    <span class="muted tabular-nums">CVSS <?= $esc(number_format((float)$v['cvss_score'], 1)) ?></span>
+                  <?php endif; ?>
+                </td>
+                <td><span class="badge"><?= $esc($vulnStatusLabels[$vulnStatus] ?? $vulnStatus) ?></span></td>
+                <?php if ($canWriteVulns): ?>
+                  <td>
+                    <form method="post" class="hdt-vuln-form">
+                      <input type="hidden" name="action" value="update_vuln_status">
+                      <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+                      <input type="hidden" name="tab" value="vulns">
+                      <input type="hidden" name="hv_id" value="<?= (int)($v['id'] ?? 0) ?>">
+                      <select name="status" aria-label="<?= $esc($t('Stato')) ?>">
+                        <?php foreach (['open', 'mitigated', 'accepted_risk', 'false_positive', 'closed'] as $stOpt): ?>
+                          <option value="<?= $esc($stOpt) ?>" <?= $vulnStatus === $stOpt ? 'selected' : '' ?>><?= $esc($vulnStatusLabels[$stOpt] ?? $stOpt) ?></option>
+                        <?php endforeach; ?>
+                      </select>
+                      <input type="text" name="notes" placeholder="<?= $esc($t('note')) ?>" style="width:120px;">
+                      <button type="submit" class="btn btn-sm"><?= $esc($t('Salva')) ?></button>
+                    </form>
+                  </td>
+                <?php endif; ?>
+              </tr>
+            <?php endforeach; ?>
+            <?php if (!$vulns): ?>
+              <tr><td colspan="<?= $canWriteVulns ? 5 : 4 ?>" class="muted"><?= $esc($t('Nessuna vulnerabilità rilevata.')) ?></td></tr>
+            <?php endif; ?>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Storico Scansioni Vulnerabilità (nuclei)')) ?></h3>
+      <?php if (!$nucleiScans): ?>
+        <p class="muted"><?= $esc($t('Nessuna scansione nuclei registrata per questo nodo.')) ?></p>
+      <?php else: ?>
+        <div class="hdt-table-wrap">
+          <table class="hdt-nuclei-table">
+            <thead><tr><th><?= $esc($t('Data / Ora')) ?></th><th><?= $esc($t('Livello')) ?></th><th>Findings</th><th><?= $esc($t('Dettagli')) ?></th></tr></thead>
+            <tbody>
+              <?php foreach ($nucleiScans as $scan): ?>
+                <?php
+                  $scanRisk = (string)($scan['risk_level'] ?? 'normal');
+                  $scanFindings = (array)($scan['findings_json'] ?? []);
+                ?>
+                <tr>
+                  <td class="muted tabular-nums"><?= $esc($formatDate($scan['created_at'] ?? null)) ?></td>
+                  <td>
+                    <span class="badge risk-<?= $esc($scanRisk) ?>">
+                      <?= $esc($riskLevelLabels[$scanRisk] ?? $scanRisk) ?>
+                    </span>
+                  </td>
+                  <td>
+                    <?= $esc($t('Totale')) ?>: <?= (int)($scan['findings_count'] ?? 0) ?><br>
+                    <span class="muted tabular-nums">
+                      C: <?= (int)($scan['critical_count'] ?? 0) ?> ·
+                      H: <?= (int)($scan['high_count'] ?? 0) ?> ·
+                      M: <?= (int)($scan['medium_count'] ?? 0) ?> ·
+                      L: <?= (int)($scan['low_count'] ?? 0) ?> ·
+                      I: <?= (int)($scan['info_count'] ?? 0) ?>
+                    </span>
+                  </td>
+                  <td>
+                    <?php if (!$scanFindings): ?>
+                      <span class="muted"><?= $esc($t('Nessun finding')) ?></span>
+                    <?php else: ?>
+                      <details>
+                        <summary><?= count($scanFindings) ?> findings</summary>
+                        <ul class="hdt-findings-list">
+                          <?php foreach ($scanFindings as $finding): ?>
+                            <li>
+                              <strong><?= $esc((string)($finding['name'] ?? $finding['template_id'] ?? '')) ?></strong>
+                              <span class="badge sev-<?= $esc(strtolower((string)($finding['severity'] ?? 'none'))) ?>"><?= $esc((string)($finding['severity'] ?? 'info')) ?></span>
+                              <?php if (!empty($finding['matched_at'])): ?>
+                                <br><code><?= $esc((string)$finding['matched_at']) ?></code>
+                              <?php endif; ?>
+                            </li>
+                          <?php endforeach; ?>
+                        </ul>
+                      </details>
+                    <?php endif; ?>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+    </div>
+  </section>
+
+  <section id="activity" class="hdt-panel" role="tabpanel" aria-labelledby="tab-activity"
+           data-hdt-panel="activity" <?= $activeTab === 'activity' ? '' : 'hidden' ?>>
+    <?php if ($activityDetailError !== null || is_array($activityDetail)): ?>
+      <?php
+        $detailFrom = (string)($activityDetail['from'] ?? $activityFrom);
+        $detailTo = (string)($activityDetail['to'] ?? $activityTo);
+        $detailChecks = is_array($activityDetail['checks'] ?? null) ? $activityDetail['checks'] : [];
+        $detailEvents = is_array($activityDetail['events'] ?? null) ? $activityDetail['events'] : [];
+        $detailMaint = is_array($activityDetail['maintenance_windows'] ?? null) ? $activityDetail['maintenance_windows'] : [];
+        $detailTruncated = !empty($activityDetail['checks_truncated']);
+      ?>
+      <div class="card hdt-drilldown-card" id="uptimeDrilldown">
+        <div class="section-header-between">
+          <div>
+            <h3 style="margin:0;"><?= $esc($t('Dettaglio finestra selezionata')) ?></h3>
+            <p class="muted" style="margin:4px 0 0;">
+              <?= $esc($formatBucketRange($detailFrom, $detailTo)) ?>
+            </p>
+          </div>
+          <a class="btn btn-sm" href="?page=host_detail&amp;id=<?= $hostId ?>&amp;tab=activity&amp;uptime_window=<?= $esc($uptimeWindow) ?>#activity">
+            <?= $esc($t('Chiudi dettaglio')) ?>
+          </a>
+        </div>
+
+        <?php if ($activityDetailError !== null): ?>
+          <p class="alert alert-err"><?= $esc($t('Errore caricamento dettaglio finestra: {error}', ['error' => $activityDetailError])) ?></p>
+        <?php else: ?>
+          <?php if ($detailMaint): ?>
+            <p class="host-maintenance-row">
+              <span class="badge badge-maintenance"><?= $esc($t('MAINT')) ?></span>
+              <?php foreach ($detailMaint as $dm): ?>
+                <?php $dmId = (int)($dm['id'] ?? 0); ?>
+                <a class="badge badge-maintenance" href="<?= $dmId > 0 ? '?page=maintenance&amp;window_id=' . $dmId : '?page=maintenance' ?>">
+                  <?= $esc((string)($dm['name'] ?? ('#' . $dmId))) ?>
+                </a>
+              <?php endforeach; ?>
+            </p>
+          <?php endif; ?>
+
+          <h4 class="hdt-subheading"><?= $esc($t('Check di monitoraggio')) ?> (<?= count($detailChecks) ?>)</h4>
+          <?php if (!$detailChecks): ?>
+            <div class="hdt-empty-state">
+              <p class="muted"><?= $esc($t('Nessun check di monitoraggio nella finestra selezionata.')) ?></p>
+            </div>
+          <?php else: ?>
+            <div class="hdt-table-wrap">
+              <table class="hdt-drilldown-table">
+                <thead>
+                  <tr>
+                    <th><?= $esc($t('Data/Ora')) ?></th>
+                    <th><?= $esc($t('Monitor')) ?></th>
+                    <th><?= $esc($t('Stato')) ?></th>
+                    <th><?= $esc($t('Latenza')) ?></th>
+                    <th><?= $esc($t('Dettaglio')) ?></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <?php foreach ($detailChecks as $chk): ?>
+                    <?php
+                      $chkOk = !empty($chk['ok']);
+                      $monitorLabel = trim((string)($chk['monitor_name'] ?? ''));
+                      if ($monitorLabel === '') {
+                          $monitorLabel = strtoupper((string)($chk['monitor_type'] ?? 'monitor'));
+                      }
+                      $monitorPort = $chk['monitor_port'] ?? null;
+                      if ($monitorPort !== null && $monitorPort !== '') {
+                          $monitorLabel .= ':' . (int)$monitorPort;
+                      }
+                      $monitorPath = trim((string)($chk['monitor_path'] ?? ''));
+                      if ($monitorPath !== '') {
+                          $monitorLabel .= $monitorPath;
+                      }
+                    ?>
+                    <tr>
+                      <td class="tabular-nums"><?= $esc($formatDate($chk['checked_at'] ?? null)) ?></td>
+                      <td><?= $esc($monitorLabel) ?></td>
+                      <td>
+                        <span class="badge <?= $chkOk ? 'badge-up' : 'badge-down' ?>">
+                          <?= $esc($chkOk ? $t('UP') : $t('DOWN')) ?>
+                        </span>
+                      </td>
+                      <td class="tabular-nums">
+                        <?= isset($chk['latency_ms']) && $chk['latency_ms'] !== null ? (int)$chk['latency_ms'] . ' ms' : '—' ?>
+                      </td>
+                      <td class="muted"><?= !empty($chk['detail']) ? $esc((string)$chk['detail']) : '—' ?></td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
+            <?php if ($detailTruncated): ?>
+              <p class="muted"><?= $esc($t('Elenco check troncato: mostra i primi 200 risultati della finestra.')) ?></p>
+            <?php endif; ?>
+          <?php endif; ?>
+
+          <h4 class="hdt-subheading"><?= $esc($t('Eventi di rete')) ?> (<?= count($detailEvents) ?>)</h4>
+          <?php if (!$detailEvents): ?>
+            <div class="hdt-empty-state">
+              <p class="muted"><?= $esc($t('Nessun evento di rete nella finestra selezionata.')) ?></p>
+            </div>
+          <?php else: ?>
+            <div class="hdt-table-wrap">
+              <table class="hdt-drilldown-table">
+                <thead>
+                  <tr>
+                    <th><?= $esc($t('Data/Ora')) ?></th>
+                    <th><?= $esc($t('Tipo')) ?></th>
+                    <th><?= $esc($t('Descrizione')) ?></th>
+                    <th><?= $esc($t('Stato')) ?></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <?php foreach ($detailEvents as $dev): ?>
+                    <?php
+                      $devType = (string)($dev['event_type'] ?? '');
+                      $devRequiresAck = !empty($dev['requires_ack']);
+                      $devAck = !empty($dev['acknowledged']);
+                    ?>
+                    <tr>
+                      <td class="tabular-nums"><?= $esc($formatDate($dev['detected_at'] ?? null)) ?></td>
+                      <td><?= $esc($eventTypeLabels[$devType] ?? $devType) ?></td>
+                      <td><?= $esc((string)($dev['summary'] ?? '')) ?></td>
+                      <td>
+                        <?php if ($devRequiresAck && !$devAck): ?>
+                          <span class="badge hdt-badge-actionable">Actionable Unacked</span>
+                        <?php else: ?>
+                          <span class="badge"><?= $esc($devAck ? $t('Gestito') : $t('Non gestito')) ?></span>
+                        <?php endif; ?>
+                      </td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
+          <?php endif; ?>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
+
+    <?php
+      $timeline = [];
+      foreach ($hostEvents as $evItem) {
+          $evType = (string)($evItem['event_type'] ?? '');
+          $evAck = !empty($evItem['acknowledged']);
+          $evRequiresAck = !empty($evItem['requires_ack']);
+          $timeline[] = [
+              'kind' => 'event',
+              'kind_label' => $t('Evento di rete'),
+              'timestamp' => (string)($evItem['detected_at'] ?? ''),
+              'title' => $eventTypeLabels[$evType] ?? $evType,
+              'summary' => (string)($evItem['summary'] ?? ''),
+              'severity' => (string)($evItem['severity'] ?? 'info'),
+              'requires_ack' => $evRequiresAck,
+              'acknowledged' => $evAck,
+              'link' => '?page=events&amp;q=' . urlencode($hostIpValue) . '&amp;only_unacknowledged=1',
+          ];
+      }
+      $timelinePortHistory = is_array($host['port_history'] ?? null) && $host['port_history'] !== []
+          ? $host['port_history']
+          : $history;
+      foreach (array_slice($timelinePortHistory, 0, 40) as $phItem) {
+          $phType = (string)($phItem['event_type'] ?? '');
+          $phProto = strtoupper((string)($phItem['protocol'] ?? ''));
+          $phPort = (int)($phItem['port_number'] ?? 0);
+          $phState = (string)($phItem['state'] ?? '');
+          $phDaemon = trim((string)($phItem['daemon_name'] ?? '') . ' ' . (string)($phItem['daemon_version'] ?? ''));
+          $timeline[] = [
+              'kind' => 'port',
+              'kind_label' => $t('Cambio porta'),
+              'timestamp' => (string)($phItem['observed_at'] ?? ''),
+              'title' => $portHistoryEventLabels[$phType] ?? $phType,
+              'summary' => $phProto . '/' . $phPort . ' · ' . ($phState !== '' ? $phState : '—')
+                  . ($phDaemon !== '' ? ' · ' . $phDaemon : ''),
+              'severity' => in_array($phType, ['opened'], true) ? 'medium' : 'info',
+              'requires_ack' => false,
+              'acknowledged' => true,
+              'link' => '',
+          ];
+      }
+      foreach ($maintenanceHistory as $mwItem) {
+          $mwId = (int)($mwItem['id'] ?? 0);
+          $mwStatus = (string)($mwItem['status'] ?? 'scheduled');
+          $mwReason = trim((string)($mwItem['reason'] ?? ''));
+          $mwScope = $scopeTypeLabels[(string)($mwItem['scope_type'] ?? 'global')] ?? (string)($mwItem['scope_type'] ?? 'global');
+          $timeline[] = [
+              'kind' => 'maintenance',
+              'kind_label' => $t('Finestra di manutenzione'),
+              'timestamp' => (string)($mwItem['starts_at'] ?? ''),
+              'title' => (string)($mwItem['name'] ?? ('#' . $mwId)),
+              'summary' => ($mwReason !== '' ? $mwReason . ' · ' : '')
+                  . $mwScope
+                  . ' · ' . $formatDate($mwItem['ends_at'] ?? null),
+              'severity' => $mwStatus === 'active' ? 'warning' : 'info',
+              'requires_ack' => false,
+              'acknowledged' => true,
+              'link' => $mwId > 0 ? '?page=maintenance&amp;window_id=' . $mwId : '',
+              'maintenance_status' => $mwStatus,
+          ];
+      }
+      usort($timeline, static function (array $a, array $b): int {
+          $ta = strtotime((string)$a['timestamp']) ?: 0;
+          $tb = strtotime((string)$b['timestamp']) ?: 0;
+          return $tb <=> $ta;
+      });
+      $timeline = array_slice($timeline, 0, 40);
+    ?>
+
+    <div class="card">
+      <div class="section-header-between">
+        <div>
+          <h3 style="margin:0;"><?= $esc($t('Activity & Changes')) ?></h3>
+          <p class="muted" style="margin:4px 0 0;"><?= $esc($t('Eventi di rete, cambi porte e finestre di manutenzione.')) ?></p>
+        </div>
+        <a class="btn btn-sm" href="?page=events&amp;q=<?= urlencode($hostIpValue) ?>">
+          <?= $esc($t('Apri eventi del nodo')) ?>
+        </a>
+      </div>
+      <?php if (!$timeline): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessuna attività registrata per questo nodo.')) ?></p>
+        </div>
+      <?php else: ?>
+        <ul class="hdt-timeline">
+          <?php foreach ($timeline as $tl): ?>
+            <?php
+              $tlKind = (string)$tl['kind'];
+              $tlSeverity = (string)($tl['severity'] ?? 'info');
+              $tlActionable = !empty($tl['requires_ack']) && empty($tl['acknowledged']);
+            ?>
+            <li class="hdt-timeline-item hdt-timeline-<?= $esc($tlKind) ?>">
+              <span class="hdt-timeline-marker hdt-timeline-marker-<?= $esc($tlKind) ?> severity-<?= $esc($tlSeverity) ?>" aria-hidden="true"></span>
+              <div class="hdt-timeline-body">
+                <div class="hdt-timeline-head">
+                  <span class="badge hdt-timeline-kind"><?= $esc($tl['kind_label']) ?></span>
+                  <strong class="hdt-timeline-title"><?= $esc((string)$tl['title']) ?></strong>
+                  <?php if ($tlActionable): ?>
+                    <span class="badge hdt-badge-actionable">Actionable Unacked</span>
+                  <?php endif; ?>
+                  <?php if (!empty($tl['maintenance_status'])): ?>
+                    <span class="badge <?= $tl['maintenance_status'] === 'active' ? 'badge-maintenance' : '' ?>">
+                      <?= $esc($maintenanceStatusLabels[(string)$tl['maintenance_status']] ?? (string)$tl['maintenance_status']) ?>
+                    </span>
+                  <?php endif; ?>
+                  <?php if ($tlKind === 'event' && $tlActionable): ?>
+                    <span class="badge badge-down"><?= $esc($t('Richiede ACK')) ?></span>
+                  <?php endif; ?>
+                </div>
+                <?php if ((string)$tl['summary'] !== ''): ?>
+                  <div class="hdt-timeline-summary"><?= $esc((string)$tl['summary']) ?></div>
+                <?php endif; ?>
+                <?php if (!empty($tl['link'])): ?>
+                  <a class="hdt-timeline-link" href="<?= $tl['link'] ?>"><?= $esc($t('Dettagli')) ?></a>
+                <?php endif; ?>
+              </div>
+              <time class="hdt-timeline-time" datetime="<?= $esc((string)$tl['timestamp']) ?>"><?= $esc($formatDate($tl['timestamp'])) ?></time>
+            </li>
+          <?php endforeach; ?>
+        </ul>
+      <?php endif; ?>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Storico Porte')) ?></h3>
+      <div class="hdt-table-wrap">
+        <table class="hdt-history-table">
+          <thead><tr><th><?= $esc($t('Data/Ora')) ?></th><th><?= $esc($t('Porta')) ?></th><th><?= $esc($t('Evento')) ?></th><th><?= $esc($t('Stato')) ?></th><th><?= $esc($t('Daemon')) ?></th></tr></thead>
+          <tbody>
+            <?php foreach ($history as $hItem): ?>
+              <?php
+                $histType = (string)($hItem['event_type'] ?? '');
+                $histDaemon = trim((string)($hItem['daemon_name'] ?? '') . ' ' . (string)($hItem['daemon_version'] ?? ''));
+              ?>
+              <tr>
+                <td class="tabular-nums"><?= $esc($formatDate($hItem['observed_at'] ?? null)) ?></td>
+                <td><code><?= $esc(strtoupper((string)($hItem['protocol'] ?? '')) . '/' . (int)($hItem['port_number'] ?? 0)) ?></code></td>
+                <td><?= $esc($portHistoryEventLabels[$histType] ?? $histType) ?></td>
+                <td><?= $esc((string)($hItem['state'] ?? '')) ?></td>
+                <td><?= $esc($histDaemon !== '' ? $histDaemon : '—') ?></td>
+              </tr>
+            <?php endforeach; ?>
+            <?php if (!$history): ?><tr><td colspan="5" class="muted"><?= $esc($t('Nessun evento registrato.')) ?></td></tr><?php endif; ?>
+          </tbody>
+        </table>
+      </div>
+      <div class="pagination">
+        <span class="muted"><?= $esc($t('Pagina {page} di {pages} — {total} eventi', ['page' => $historyPage, 'pages' => $historyTotalPages, 'total' => $historyTotal])) ?></span>
+        <?php if ($historyPage > 1): ?>
+          <a class="btn btn-sm" href="<?= $esc($historyPageUrl($historyPage - 1)) ?>">‹ <?= $esc($t('Prec')) ?></a>
+        <?php endif; ?>
+        <?php $startPage = max(1, $historyPage - 2); $endPage = min($historyTotalPages, $historyPage + 2); ?>
+        <?php for ($p = $startPage; $p <= $endPage; $p++): ?>
+          <a class="btn btn-sm <?= $p === $historyPage ? 'btn-primary' : '' ?>" href="<?= $esc($historyPageUrl($p)) ?>"
+             <?= $p === $historyPage ? 'aria-current="page"' : '' ?>><?= $p ?></a>
+        <?php endfor; ?>
+        <?php if ($historyPage < $historyTotalPages): ?>
+          <a class="btn btn-sm" href="<?= $esc($historyPageUrl($historyPage + 1)) ?>"><?= $esc($t('Succ')) ?> ›</a>
+        <?php endif; ?>
+      </div>
+    </div>
+  </section>
+
+  <section id="diagnostics" class="hdt-panel" role="tabpanel" aria-labelledby="tab-diagnostics"
+           data-hdt-panel="diagnostics" <?= $activeTab === 'diagnostics' ? '' : 'hidden' ?>>
+    <div class="card">
+      <h3><?= $esc($t('Errori SNMP')) ?></h3>
+      <p class="muted"><?= $esc($t('auth_failed, timeout e unsupported sono stati diagnostici SNMP e non indicano un nodo DOWN.')) ?></p>
+      <?php if (!$snmpDiagnostics): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessuna diagnostica SNMP registrata per questo nodo.')) ?></p>
+        </div>
+      <?php else: ?>
+        <ul class="hdt-diag-list">
+          <?php foreach ($snmpDiagnostics as $diag): ?>
+            <?php
+              $diagStatus = strtolower((string)($diag['status'] ?? 'unknown'));
+              $diagClass = in_array($diagStatus, ['auth_failed', 'timeout', 'unsupported'], true) ? 'badge-down' : '';
+            ?>
+            <li class="hdt-diag-item">
+              <div class="hdt-diag-head">
+                <span class="badge <?= $diagClass ?>"><?= $esc($snmpStatusLabels[$diagStatus] ?? $diagStatus) ?></span>
+                <?php if (!empty($diag['profile_name'])): ?>
+                  <span class="muted"><?= $esc($t('Profilo SNMP')) ?>: <?= $esc((string)$diag['profile_name']) ?></span>
+                <?php endif; ?>
+                <time class="hdt-timeline-time" datetime="<?= $esc((string)($diag['created_at'] ?? '')) ?>">
+                  <?= $esc($formatDate($diag['created_at'] ?? ($diag['observed_at'] ?? null))) ?>
+                </time>
+              </div>
+              <?php if (!empty($diag['error'])): ?>
+                <div class="hdt-diag-error"><?= $esc((string)$diag['error']) ?></div>
+              <?php endif; ?>
+            </li>
+          <?php endforeach; ?>
+        </ul>
+      <?php endif; ?>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Banner grezzi')) ?></h3>
+      <?php
+        $diagnosticBanners = [];
+        foreach ($ports as $dp) {
+            $dpKind = (string)($dp['banner_kind'] ?? 'none');
+            $dpRaw = (string)($dp['banner_raw'] ?? '');
+            if ($dpKind !== 'none' && ($dpKind === 'binary' || $dpRaw !== '')) {
+                $diagnosticBanners[] = $dp;
+            }
+        }
+      ?>
+      <?php if (!$diagnosticBanners): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessun banner grezzo disponibile per questo nodo.')) ?></p>
+        </div>
+      <?php else: ?>
+        <div class="hdt-table-wrap">
+          <table class="hdt-banner-table">
+            <thead><tr><th><?= $esc($t('Porta')) ?></th><th><?= $esc($t('Banner')) ?></th></tr></thead>
+            <tbody>
+              <?php foreach ($diagnosticBanners as $dp): ?>
+                <?php
+                  $dpProto = strtoupper((string)($dp['protocol'] ?? ''));
+                  $dpPort = (int)($dp['port_number'] ?? 0);
+                  $dpKind = (string)($dp['banner_kind'] ?? 'none');
+                  $dpRaw = preg_replace('/[\x00-\x1F\x7F]/', ' ', (string)($dp['banner_raw'] ?? '')) ?? '';
+                  $dpRaw = preg_replace('/\s+/', ' ', $dpRaw) ?? $dpRaw;
+                  $dpPreview = (string)($dp['banner_preview'] ?? mb_substr(trim($dpRaw), 0, 180));
+                  $dpHex = (string)($dp['banner_hex_preview'] ?? '');
+                  $dpSize = $dp['banner_binary_size'] ?? null;
+                  $dpTruncated = !empty($dp['banner_truncated']);
+                ?>
+                <tr>
+                  <td><code><?= $esc($dpProto . '/' . $dpPort) ?></code></td>
+                  <td>
+                    <?php if ($dpKind === 'binary'): ?>
+                      <details class="banner-details">
+                        <summary>
+                          <span class="badge banner-badge banner-binary"><?= $esc($t('payload binario')) ?></span>
+                          <?php if ($dpSize !== null): ?><span class="muted">(<?= (int)$dpSize ?> B)</span><?php endif; ?>
+                        </summary>
+                        <div class="banner-expand">
+                          <div class="muted"><?= $esc($t('estratto hex (troncato)')) ?></div>
+                          <pre class="banner-pre"><?= $esc($dpHex !== '' ? $dpHex : '—') ?></pre>
+                        </div>
+                      </details>
+                    <?php else: ?>
+                      <details class="banner-details">
+                        <summary>
+                          <span class="badge banner-badge"><?= $esc($t('risposta grezza')) ?></span>
+                          <code class="banner-preview"><?= $esc($dpPreview) ?></code>
+                        </summary>
+                        <div class="banner-expand">
+                          <div class="muted">
+                            <?= $esc($t('estratto testuale (troncato)')) ?>
+                            <?php if ($dpTruncated): ?> · <?= $esc($t('troncato')) ?><?php endif; ?>
+                          </div>
+                          <pre class="banner-pre"><?= $esc($dpRaw) ?></pre>
+                        </div>
+                      </details>
+                    <?php endif; ?>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+    </div>
+
+    <div class="card">
+      <h3><?= $esc($t('Metadati di ingest')) ?></h3>
+      <p class="muted"><?= $esc($t('Dati tecnici e di rilevamento del nodo, separati dal flusso operativo principale.')) ?></p>
+      <dl class="hdt-kv-list">
+        <dt>ID</dt>
+        <dd><code><?= (int)($host['id'] ?? 0) ?></code></dd>
+        <dt><?= $esc($t('Prima rilevazione')) ?></dt>
+        <dd class="tabular-nums"><?= $esc($formatDate($host['first_seen_at'] ?? ($ingest['first_seen_at'] ?? null))) ?></dd>
+        <dt><?= $esc($t('Ultima attività')) ?></dt>
+        <dd class="tabular-nums"><?= $esc($formatDate($host['last_seen_at'] ?? ($ingest['last_seen_at'] ?? null))) ?></dd>
+        <dt><?= $esc($t('Ultima scansione')) ?></dt>
+        <dd class="tabular-nums"><?= $esc($formatDate($host['last_scanned_at'] ?? ($ingest['last_scanned_at'] ?? null), $t('Non scansionato'))) ?></dd>
+        <dt>MAC</dt>
+        <dd><code><?= $esc($macValue !== '' ? $macValue : '—') ?></code></dd>
+        <dt><?= $esc($t('Fingerprint completo')) ?></dt>
+        <dd><code><?= $esc($fingerprintValue !== '' ? $fingerprintValue : '—') ?></code></dd>
+        <dt><?= $esc($t('Sistema operativo')) ?></dt>
+        <dd><?= $esc(!empty($host['os_guess']) ? (string)$host['os_guess'] : (!empty($ingest['os_guess']) ? (string)$ingest['os_guess'] : '—')) ?></dd>
+        <dt><?= $esc($t('Ruolo dispositivo')) ?></dt>
+        <dd><?= $esc(!empty($host['device_role']) ? (string)$host['device_role'] : (!empty($ingest['device_role']) ? (string)$ingest['device_role'] : '—')) ?></dd>
+        <dt><?= $esc($t('Rete')) ?></dt>
+        <dd>
+          <?= $esc($networkName !== '' ? $networkName : '—') ?>
+          <?php if (!empty($host['network_cidr'])): ?>
+            <code><?= $esc((string)$host['network_cidr']) ?></code>
+          <?php endif; ?>
+        </dd>
+        <dt><?= $esc($t('Sito')) ?></dt>
+        <dd><?= $esc($siteName !== '' ? $siteName : '—') ?></dd>
+        <dt><?= $esc($t('Agente')) ?></dt>
+        <dd><?= $esc($agentName !== '' ? $agentName : '—') ?></dd>
+      </dl>
+    </div>
+  </section>
+
   <?php if ($canWriteHosts): ?>
-  <div class="toolbar-row">
-    <button type="button" class="btn btn-primary" data-open-modal="modal-edit-host">Modifica</button>
-    <button type="button" class="btn" data-open-modal="modal-assign-contact">Assegna Referente / Assegnatario</button>
-    <button type="button" class="btn" data-open-modal="modal-add-note">Aggiungi Nota</button>
+  <div class="toolbar-row hdt-legacy-actions">
+    <button type="button" class="btn btn-primary" data-open-modal="modal-edit-host"><?= $esc($t('Modifica')) ?></button>
+    <button type="button" class="btn" data-open-modal="modal-assign-contact"><?= $esc($t('Assegna Referente / Assegnatario')) ?></button>
+    <button type="button" class="btn" data-open-modal="modal-add-note"><?= $esc($t('Aggiungi Nota')) ?></button>
   </div>
 
   <dialog id="modal-edit-host" class="modal" aria-labelledby="modal-edit-host-title">
     <div class="modal-header">
-      <h3 id="modal-edit-host-title">Modifica Nodo</h3>
-      <button type="button" class="modal-close" data-close-modal aria-label="Chiudi">×</button>
+      <h3 id="modal-edit-host-title"><?= $esc($t('Modifica Nodo')) ?></h3>
+      <button type="button" class="modal-close" data-close-modal aria-label="<?= $esc($t('Chiudi')) ?>">×</button>
     </div>
     <div class="modal-body">
       <form method="post">
         <input type="hidden" name="action" value="update_host_settings">
-        <label>Rilevanza del Nodo
+        <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+        <input type="hidden" name="tab" value="<?= $esc($activeTab) ?>">
+        <label><?= $esc($t('Rilevanza del Nodo')) ?>
           <select name="criticality">
             <?php foreach ($criticalityLabels as $key => $label): ?>
-              <option value="<?= htmlspecialchars($key, ENT_QUOTES, 'UTF-8') ?>" <?= $crit === $key ? 'selected' : '' ?>>
-                <?= htmlspecialchars($label, ENT_QUOTES, 'UTF-8') ?>
+              <option value="<?= $esc($key) ?>" <?= $crit === $key ? 'selected' : '' ?>>
+                <?= $esc($label) ?>
               </option>
             <?php endforeach; ?>
           </select>
         </label>
         <label class="checkbox-inline">
           <input type="checkbox" name="vuln_scan_enabled" value="1" class="checkbox-auto" <?= $vulnEnabled ? 'checked' : '' ?>>
-          Abilita scansione vulnerabilità (nuclei)
+          <?= $esc($t('Abilita scansione vulnerabilità (nuclei)')) ?>
         </label>
         <div class="modal-actions">
-          <button type="button" class="btn" data-close-modal>Annulla</button>
-          <button type="submit" class="btn btn-primary">Salva Modifiche</button>
+          <button type="button" class="btn" data-close-modal><?= $esc($t('Annulla')) ?></button>
+          <button type="submit" class="btn btn-primary"><?= $esc($t('Salva Modifiche')) ?></button>
         </div>
       </form>
       <hr style="border:0; border-top:1px solid var(--border-subtle); margin:18px 0;">
       <?php $hostTags = (array)($host['tags'] ?? []); ?>
-      <h4 style="margin:0 0 10px;">Tag</h4>
+      <h4 style="margin:0 0 10px;"><?= $esc($t('Tag')) ?></h4>
       <div id="editHostTagsList" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;"
-           data-empty-label="<?= htmlspecialchars(\Nidan\I18n\LangTools::t('Nessun tag associato.'), ENT_QUOTES, 'UTF-8') ?>"
-           data-remove-label="<?= htmlspecialchars(\Nidan\I18n\LangTools::t('Rimuovi Tag'), ENT_QUOTES, 'UTF-8') ?>">
+           data-empty-label="<?= $esc($t('Nessun tag associato.')) ?>"
+           data-remove-label="<?= $esc($t('Rimuovi Tag')) ?>">
         <?php if (!$hostTags): ?>
-          <span class="muted">Nessun tag associato.</span>
+          <span class="muted"><?= $esc($t('Nessun tag associato.')) ?></span>
         <?php else: ?>
           <?php foreach ($hostTags as $tag): ?>
             <?php $tagId = (int)($tag['id'] ?? 0); ?>
             <span class="tag-chip">
-              <span class="badge"><?= htmlspecialchars((string)($tag['name'] ?? ''), ENT_QUOTES, 'UTF-8') ?></span>
-              <button type="button" class="btn btn-sm" data-tag-detach data-tag-id="<?= $tagId ?>" title="Rimuovi Tag" aria-label="Rimuovi Tag">
+              <span class="badge"><?= $esc((string)($tag['name'] ?? '')) ?></span>
+              <button type="button" class="btn btn-sm" data-tag-detach data-tag-id="<?= $tagId ?>" title="<?= $esc($t('Rimuovi Tag')) ?>" aria-label="<?= $esc($t('Rimuovi Tag')) ?>">
                 <i class="fa-solid fa-xmark" aria-hidden="true"></i>
               </button>
             </span>
@@ -347,339 +1787,103 @@ $contacts = (!empty($contactsRes['ok']) && is_array($contactsRes['data'])) ? $co
         <?php endif; ?>
       </div>
       <p id="editHostTagsStatus" class="muted" hidden></p>
-      <h4 style="margin:0 0 10px;">Aggiungi Tag</h4>
+      <h4 style="margin:0 0 10px;"><?= $esc($t('Aggiungi Tag')) ?></h4>
       <form method="post" data-tag-add-form
-            data-empty-label="<?= htmlspecialchars(\Nidan\I18n\LangTools::t('Il nome del tag è obbligatorio.'), ENT_QUOTES, 'UTF-8') ?>"
-            data-error-label="<?= htmlspecialchars(\Nidan\I18n\LangTools::t('Errore associazione tag.'), ENT_QUOTES, 'UTF-8') ?>">
+            data-empty-label="<?= $esc($t('Il nome del tag è obbligatorio.')) ?>"
+            data-error-label="<?= $esc($t('Errore associazione tag.')) ?>">
         <input type="hidden" name="action" value="create_tag_and_attach">
-        <label>Nome Tag
-          <input type="text" name="tag_name" placeholder="es. prod, dmz, db" required>
+        <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+        <input type="hidden" name="tab" value="<?= $esc($activeTab) ?>">
+        <label><?= $esc($t('Nome Tag')) ?>
+          <input type="text" name="tag_name" placeholder="<?= $esc($t('es. prod, dmz, db')) ?>" required>
         </label>
         <div class="modal-actions">
-          <button type="submit" class="btn">Applica Tag</button>
+          <button type="submit" class="btn"><?= $esc($t('Applica Tag')) ?></button>
         </div>
+      </form>
+      <hr style="border:0; border-top:1px solid var(--border-subtle); margin:18px 0;">
+      <h4 style="margin:0 0 6px;"><?= $esc($t('Zona pericolosa')) ?></h4>
+      <p class="muted" style="margin:0 0 10px;"><?= $esc($t('Questa operazione elimina definitivamente il nodo e tutti i dati associati.')) ?></p>
+      <form method="post"
+            data-confirm="<?= $esc($t('Dimenticare il nodo {ip}? Tutti i dati associati (porte, storico, vulnerabilità, note, tag, monitor, eventi) verranno eliminati definitivamente.', ['ip' => $hostIpValue])) ?>">
+        <input type="hidden" name="action" value="forget_host">
+        <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+        <button type="submit" class="btn btn-danger">
+          <i class="fa-solid fa-trash-can" aria-hidden="true"></i> <?= $esc($t('Dimentica nodo')) ?>
+        </button>
       </form>
     </div>
   </dialog>
 
   <dialog id="modal-assign-contact" class="modal" aria-labelledby="modal-assign-contact-title">
     <div class="modal-header">
-      <h3 id="modal-assign-contact-title">Assegna Referente / Assegnatario</h3>
-      <button type="button" class="modal-close" data-close-modal aria-label="Chiudi">×</button>
+      <h3 id="modal-assign-contact-title"><?= $esc($t('Assegna Referente / Assegnatario')) ?></h3>
+      <button type="button" class="modal-close" data-close-modal aria-label="<?= $esc($t('Chiudi')) ?>">×</button>
     </div>
     <form method="post" class="modal-body">
       <input type="hidden" name="action" value="assign_host">
+      <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+      <input type="hidden" name="tab" value="<?= $esc($activeTab) ?>">
       <div class="grid-2">
-        <label>Ruolo sul Nodo
+        <label><?= $esc($t('Ruolo sul Nodo')) ?>
           <select name="responsibility">
-            <option value="technical">Referente Tecnico</option>
-            <option value="administrative">Referente Amministrativo</option>
-            <option value="assignee">Assegnatario</option>
+            <option value="technical"><?= $esc($t('Referente Tecnico')) ?></option>
+            <option value="administrative"><?= $esc($t('Referente Amministrativo')) ?></option>
+            <option value="assignee"><?= $esc($t('Assegnatario')) ?></option>
           </select>
         </label>
-        <label>Tipo Destinatario
+        <label><?= $esc($t('Tipo Destinatario')) ?>
           <select name="assignment_kind">
-            <option value="contact">Referente in Anagrafica</option>
-            <option value="group">Gruppo (ID)</option>
-            <option value="user">Utente Sistema (ID)</option>
+            <option value="contact"><?= $esc($t('Referente in Anagrafica')) ?></option>
+            <option value="group"><?= $esc($t('Gruppo (ID)')) ?></option>
+            <option value="user"><?= $esc($t('Utente Sistema (ID)')) ?></option>
           </select>
         </label>
-        <label>Referente in Anagrafica
+        <label><?= $esc($t('Referente in Anagrafica')) ?>
           <select name="contact_id">
             <option value="">—</option>
             <?php foreach ($contacts as $c): ?>
-              <option value="<?= (int)$c['id'] ?>"><?= htmlspecialchars((string)$c['last_name'] . ' ' . $c['first_name'] . ' (' . $c['tax_code'] . ')', ENT_QUOTES, 'UTF-8') ?></option>
+              <option value="<?= (int)$c['id'] ?>"><?= $esc((string)$c['last_name'] . ' ' . $c['first_name'] . ' (' . $c['tax_code'] . ')') ?></option>
             <?php endforeach; ?>
           </select>
         </label>
-        <label>ID Gruppo <input type="number" name="group_id" min="1" placeholder="solo per tipo Gruppo"></label>
-        <label>ID Utente <input type="number" name="user_id" min="1" placeholder="solo per tipo Utente"></label>
+        <label><?= $esc($t('ID Gruppo')) ?> <input type="number" name="group_id" min="1" placeholder="<?= $esc($t('solo per tipo Gruppo')) ?>"></label>
+        <label><?= $esc($t('ID Utente')) ?> <input type="number" name="user_id" min="1" placeholder="<?= $esc($t('solo per tipo Utente')) ?>"></label>
       </div>
-      <label>Note <input type="text" name="notes"></label>
+      <label><?= $esc($t('Note')) ?> <input type="text" name="notes"></label>
       <div class="modal-actions">
-        <button type="button" class="btn" data-close-modal>Annulla</button>
-        <button type="submit" class="btn btn-primary">Salva Assegnazione</button>
+        <button type="button" class="btn" data-close-modal><?= $esc($t('Annulla')) ?></button>
+        <button type="submit" class="btn btn-primary"><?= $esc($t('Salva Assegnazione')) ?></button>
       </div>
     </form>
   </dialog>
 
   <dialog id="modal-add-note" class="modal" aria-labelledby="modal-add-note-title">
     <div class="modal-header">
-      <h3 id="modal-add-note-title">Aggiungi Nota</h3>
-      <button type="button" class="modal-close" data-close-modal aria-label="Chiudi">×</button>
+      <h3 id="modal-add-note-title"><?= $esc($t('Aggiungi Nota')) ?></h3>
+      <button type="button" class="modal-close" data-close-modal aria-label="<?= $esc($t('Chiudi')) ?>">×</button>
     </div>
     <form method="post" class="modal-body">
       <input type="hidden" name="action" value="add_note">
-      <label>Nota
-        <textarea name="note" rows="5" required placeholder="Scrivi una nota sul nodo..."></textarea>
+      <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+      <input type="hidden" name="tab" value="<?= $esc($activeTab) ?>">
+      <label><?= $esc($t('Nota')) ?>
+        <textarea name="note" rows="5" required placeholder="<?= $esc($t('Scrivi una nota sul nodo...')) ?>"></textarea>
       </label>
       <div class="modal-actions">
-        <button type="button" class="btn" data-close-modal>Annulla</button>
-        <button type="submit" class="btn btn-primary">Salva Nota</button>
+        <button type="button" class="btn" data-close-modal><?= $esc($t('Annulla')) ?></button>
+        <button type="submit" class="btn btn-primary"><?= $esc($t('Salva Nota')) ?></button>
       </div>
     </form>
   </dialog>
   <?php endif; ?>
 
-  <?php $hostNotes = (array)($host['notes'] ?? []); ?>
-  <div class="card">
-    <h3>Note del Nodo</h3>
-    <?php if (!$hostNotes): ?>
-      <p class="muted">Nessuna nota registrata per questo nodo.</p>
-    <?php else: ?>
-      <?php foreach ($hostNotes as $hn): ?>
-        <?php
-          $hnTsRaw = (string)($hn['created_at'] ?? '');
-          $hnTs = $hnTsRaw !== '' ? str_replace('T', ' ', substr($hnTsRaw, 0, 19)) : '-';
-        ?>
-        <div style="padding:8px 0; border-bottom:1px solid var(--border-subtle);">
-          <div class="muted" style="font-size:0.85rem;">
-            <?= htmlspecialchars($hnTs, ENT_QUOTES, 'UTF-8') ?> ·
-            <?= htmlspecialchars((string)($hn['author_name'] ?? '-'), ENT_QUOTES, 'UTF-8') ?>
-          </div>
-          <div><?= nl2br(htmlspecialchars((string)($hn['note'] ?? ''), ENT_QUOTES, 'UTF-8')) ?></div>
-        </div>
-      <?php endforeach; ?>
-    <?php endif; ?>
-  </div>
-
-  <div class="card">
-    <h3><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Porte & Daemon Rilevati'), ENT_QUOTES, 'UTF-8') ?></h3>
-    <?php
-      $portDiagnosticText = static function (array $port): string {
-          $codes = is_array($port['fingerprint_diagnostic']['codes'] ?? null)
-              ? $port['fingerprint_diagnostic']['codes']
-              : [];
-          $labels = [];
-          foreach ($codes as $code) {
-              $label = match ((string)$code) {
-                  'port_service_mismatch' => \Nidan\I18n\LangTools::t('Il servizio/daemon non corrisponde alla porta tipica'),
-                  'dns_proxy_possible' => \Nidan\I18n\LangTools::t('Possibile NAT/redirect o DNS proxy'),
-                  'host_fingerprint_conflict' => \Nidan\I18n\LangTools::t('Fingerprint in conflitto con il contesto dell\'host'),
-                  default => (string)$code,
-              };
-              if ($label !== '' && !in_array($label, $labels, true)) {
-                  $labels[] = $label;
-              }
-          }
-          return implode(' · ', $labels);
-      };
-    ?>
-    <div class="ports-table-wrap">
-      <table class="ports-table">
-        <thead>
-          <tr>
-            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Porta'), ENT_QUOTES, 'UTF-8') ?></th>
-            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Stato'), ENT_QUOTES, 'UTF-8') ?></th>
-            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Servizio'), ENT_QUOTES, 'UTF-8') ?></th>
-            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Daemon & Versione'), ENT_QUOTES, 'UTF-8') ?></th>
-            <th><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Banner'), ENT_QUOTES, 'UTF-8') ?></th>
-          </tr>
-        </thead>
-        <tbody>
-          <?php foreach ($ports as $p): ?>
-            <?php
-              $portState = (string)($p['state'] ?? 'open');
-              $portStateLabel = $portState === 'open_filtered' ? 'open|filtered' : $portState;
-              $portStateClass = $portState === 'open' ? 'badge-up' : ($portState === 'closed' ? 'badge-down' : '');
-              $portService = (string)($p['service_name'] ?? '');
-              $portDaemon = trim((string)($p['daemon_name'] ?? '') . ' ' . (string)($p['daemon_version'] ?? ''));
-              $bannerRaw = preg_replace('/[\x00-\x1F\x7F]/', ' ', (string)($p['banner_raw'] ?? '')) ?? '';
-              $bannerRaw = preg_replace('/\s+/', ' ', $bannerRaw) ?? $bannerRaw;
-              $bannerKind = (string)($p['banner_kind'] ?? ($bannerRaw !== '' ? 'text' : 'none'));
-              $bannerPreview = (string)($p['banner_preview'] ?? mb_substr(trim($bannerRaw), 0, 180));
-              $bannerHex = (string)($p['banner_hex_preview'] ?? '');
-              $bannerSize = $p['banner_binary_size'] ?? null;
-              $bannerTruncated = !empty($p['banner_truncated']);
-              $diagText = $portDiagnosticText($p);
-            ?>
-            <tr>
-              <td><code><?= htmlspecialchars(strtoupper((string)($p['protocol'] ?? '')) . '/' . (int)($p['port_number'] ?? 0), ENT_QUOTES, 'UTF-8') ?></code></td>
-              <td>
-                <span class="badge <?= $portStateClass ?>"><?= htmlspecialchars($portStateLabel, ENT_QUOTES, 'UTF-8') ?></span>
-              </td>
-              <td>
-                <?= $portService !== '' ? htmlspecialchars($portService, ENT_QUOTES, 'UTF-8') : '<span class="muted">—</span>' ?>
-                <?php if ($diagText !== ''): ?>
-                  <span class="badge fingerprint-warning"
-                        title="<?= htmlspecialchars($diagText, ENT_QUOTES, 'UTF-8') ?>"
-                        aria-label="<?= htmlspecialchars(\Nidan\I18n\LangTools::t('Fingerprint sospetto') . ': ' . $diagText, ENT_QUOTES, 'UTF-8') ?>">
-                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                    <?= htmlspecialchars(\Nidan\I18n\LangTools::t('Fingerprint sospetto'), ENT_QUOTES, 'UTF-8') ?>
-                  </span>
-                <?php endif; ?>
-              </td>
-              <td><?= $portDaemon !== '' ? htmlspecialchars($portDaemon, ENT_QUOTES, 'UTF-8') : '<span class="muted">—</span>' ?></td>
-              <td>
-                <?php if ($bannerKind === 'none' || ($bannerKind !== 'binary' && $bannerRaw === '')): ?>
-                  <span class="muted">—</span>
-                <?php elseif ($bannerKind === 'binary'): ?>
-                  <details class="banner-details">
-                    <summary>
-                      <span class="badge banner-badge banner-binary"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('payload binario'), ENT_QUOTES, 'UTF-8') ?></span>
-                      <?php if ($bannerSize !== null): ?><span class="muted">(<?= (int)$bannerSize ?> B)</span><?php endif; ?>
-                    </summary>
-                    <div class="banner-expand">
-                      <div class="muted"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('estratto hex (troncato)'), ENT_QUOTES, 'UTF-8') ?></div>
-                      <pre class="banner-pre"><?= htmlspecialchars($bannerHex !== '' ? $bannerHex : '—', ENT_QUOTES, 'UTF-8') ?></pre>
-                    </div>
-                  </details>
-                <?php else: ?>
-                  <details class="banner-details">
-                    <summary>
-                      <span class="badge banner-badge"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('risposta grezza'), ENT_QUOTES, 'UTF-8') ?></span>
-                      <code class="banner-preview"><?= htmlspecialchars($bannerPreview, ENT_QUOTES, 'UTF-8') ?></code>
-                    </summary>
-                    <div class="banner-expand">
-                      <div class="muted">
-                        <?= htmlspecialchars(\Nidan\I18n\LangTools::t('estratto testuale (troncato)'), ENT_QUOTES, 'UTF-8') ?>
-                        <?php if ($bannerTruncated): ?> · <?= htmlspecialchars(\Nidan\I18n\LangTools::t('troncato'), ENT_QUOTES, 'UTF-8') ?><?php endif; ?>
-                      </div>
-                      <pre class="banner-pre"><?= htmlspecialchars($bannerRaw, ENT_QUOTES, 'UTF-8') ?></pre>
-                    </div>
-                  </details>
-                <?php endif; ?>
-              </td>
-            </tr>
-          <?php endforeach; ?>
-          <?php if (!$ports): ?><tr><td colspan="5" class="muted"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Nessuna porta rilevata.'), ENT_QUOTES, 'UTF-8') ?></td></tr><?php endif; ?>
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="card">
-    <h3>Vulnerabilità del Nodo</h3>
-    <table>
-      <thead><tr><th>CVE</th><th>Titolo</th><th>Severità</th><th>Stato</th><?php if ($canWriteVulns): ?><th>Aggiorna</th><?php endif; ?></tr></thead>
-      <tbody>
-        <?php foreach ($vulns as $v): ?>
-          <tr>
-            <td><code><?= htmlspecialchars((string)($v['cve_id'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></code></td>
-            <td><?= htmlspecialchars((string)$v['title'], ENT_QUOTES, 'UTF-8') ?><br><span class="muted"><?= htmlspecialchars((string)($v['evidence'] ?? ''), ENT_QUOTES, 'UTF-8') ?></span></td>
-            <td><?= htmlspecialchars((string)$v['severity'], ENT_QUOTES, 'UTF-8') ?></td>
-            <td><?= htmlspecialchars((string)$v['status'], ENT_QUOTES, 'UTF-8') ?></td>
-            <?php if ($canWriteVulns): ?>
-              <td>
-                <form method="post" style="display:flex; gap:6px;">
-                  <input type="hidden" name="action" value="update_vuln_status">
-                  <input type="hidden" name="hv_id" value="<?= (int)$v['id'] ?>">
-                  <select name="status" style="width:auto;">
-                    <?php foreach (['open', 'mitigated', 'accepted_risk', 'false_positive', 'closed'] as $stOpt): ?>
-                      <option value="<?= $stOpt ?>" <?= ($v['status'] ?? '') === $stOpt ? 'selected' : '' ?>><?= $stOpt ?></option>
-                    <?php endforeach; ?>
-                  </select>
-                  <input type="text" name="notes" placeholder="note" style="width:120px;">
-                  <button type="submit" class="btn btn-sm">Salva</button>
-                </form>
-              </td>
-            <?php endif; ?>
-          </tr>
-        <?php endforeach; ?>
-        <?php if (!$vulns): ?><tr><td colspan="<?= $canWriteVulns ? 5 : 4 ?>" class="muted">Nessuna vulnerabilità rilevata.</td></tr><?php endif; ?>
-      </tbody>
-    </table>
-  </div>
-
-  <?php $nucleiScans = (array)($host['nuclei_scans'] ?? []); ?>
-  <div class="card">
-    <h3>Storico Scansioni Vulnerabilità (nuclei)</h3>
-    <?php if (!$nucleiScans): ?>
-      <p class="muted">Nessuna scansione nuclei registrata per questo nodo.</p>
-    <?php else: ?>
-      <table>
-        <thead><tr><th>Data / Ora</th><th>Livello</th><th>Findings</th><th>Dettagli</th></tr></thead>
-        <tbody>
-          <?php foreach ($nucleiScans as $scan): ?>
-            <?php
-              $scanTsRaw = (string)($scan['created_at'] ?? '');
-              $scanTs = $scanTsRaw !== '' ? str_replace('T', ' ', substr($scanTsRaw, 0, 19)) : '-';
-              $scanRisk = (string)($scan['risk_level'] ?? 'normal');
-              $scanFindings = (array)($scan['findings_json'] ?? []);
-            ?>
-            <tr>
-              <td class="muted"><?= htmlspecialchars($scanTs, ENT_QUOTES, 'UTF-8') ?></td>
-              <td>
-                <span class="badge risk-<?= htmlspecialchars($scanRisk, ENT_QUOTES, 'UTF-8') ?>">
-                  <?= htmlspecialchars($riskLevelLabels[$scanRisk] ?? $scanRisk, ENT_QUOTES, 'UTF-8') ?>
-                </span>
-              </td>
-              <td>
-                Totale: <?= (int)($scan['findings_count'] ?? 0) ?><br>
-                <span class="muted">
-                  C: <?= (int)($scan['critical_count'] ?? 0) ?> ·
-                  H: <?= (int)($scan['high_count'] ?? 0) ?> ·
-                  M: <?= (int)($scan['medium_count'] ?? 0) ?> ·
-                  L: <?= (int)($scan['low_count'] ?? 0) ?> ·
-                  I: <?= (int)($scan['info_count'] ?? 0) ?>
-                </span>
-              </td>
-              <td>
-                <?php if (!$scanFindings): ?>
-                  <span class="muted">Nessun finding</span>
-                <?php else: ?>
-                  <details>
-                    <summary><?= count($scanFindings) ?> findings</summary>
-                    <ul style="margin:6px 0 0; padding-left:18px;">
-                      <?php foreach ($scanFindings as $finding): ?>
-                        <li>
-                          <strong><?= htmlspecialchars((string)($finding['name'] ?? $finding['template_id'] ?? ''), ENT_QUOTES, 'UTF-8') ?></strong>
-                          <span class="badge"><?= htmlspecialchars((string)($finding['severity'] ?? 'info'), ENT_QUOTES, 'UTF-8') ?></span>
-                          <?php if (!empty($finding['matched_at'])): ?>
-                            <br><code><?= htmlspecialchars((string)$finding['matched_at'], ENT_QUOTES, 'UTF-8') ?></code>
-                          <?php endif; ?>
-                        </li>
-                      <?php endforeach; ?>
-                    </ul>
-                  </details>
-                <?php endif; ?>
-              </td>
-            </tr>
-          <?php endforeach; ?>
-        </tbody>
-      </table>
-    <?php endif; ?>
-  </div>
-
-  <div class="card">
-    <h3>Storico Porte</h3>
-    <table>
-      <thead><tr><th>Data/Ora</th><th>Porta</th><th>Evento</th><th>Stato</th><th>Daemon</th></tr></thead>
-      <tbody>
-        <?php foreach ($history as $hItem): ?>
-          <tr>
-            <td><?= htmlspecialchars((string)$hItem['observed_at'], ENT_QUOTES, 'UTF-8') ?></td>
-            <td><code><?= htmlspecialchars(strtoupper((string)$hItem['protocol']) . '/' . (int)$hItem['port_number'], ENT_QUOTES, 'UTF-8') ?></code></td>
-            <td><?= htmlspecialchars((string)$hItem['event_type'], ENT_QUOTES, 'UTF-8') ?></td>
-            <td><?= htmlspecialchars((string)$hItem['state'], ENT_QUOTES, 'UTF-8') ?></td>
-            <td><?= htmlspecialchars((string)(($hItem['daemon_name'] ?? '-') . ' ' . ($hItem['daemon_version'] ?? '')), ENT_QUOTES, 'UTF-8') ?></td>
-          </tr>
-        <?php endforeach; ?>
-        <?php if (!$history): ?><tr><td colspan="5" class="muted">Nessun evento registrato.</td></tr><?php endif; ?>
-      </tbody>
-    </table>
-    <div class="pagination">
-      <span class="muted">Pagina <?= $historyPage ?> di <?= $historyTotalPages ?> — <?= $historyTotal ?> eventi</span>
-      <?php if ($historyPage > 1): ?>
-        <a class="btn btn-sm" href="<?= htmlspecialchars($historyPageUrl($historyPage - 1), ENT_QUOTES, 'UTF-8') ?>">‹ Prec</a>
-      <?php endif; ?>
-      <?php $startPage = max(1, $historyPage - 2); $endPage = min($historyTotalPages, $historyPage + 2); ?>
-      <?php for ($p = $startPage; $p <= $endPage; $p++): ?>
-        <a class="btn btn-sm <?= $p === $historyPage ? 'btn-primary' : '' ?>" href="<?= htmlspecialchars($historyPageUrl($p), ENT_QUOTES, 'UTF-8') ?>"><?= $p ?></a>
-      <?php endfor; ?>
-      <?php if ($historyPage < $historyTotalPages): ?>
-        <a class="btn btn-sm" href="<?= htmlspecialchars($historyPageUrl($historyPage + 1), ENT_QUOTES, 'UTF-8') ?>">Succ ›</a>
-      <?php endif; ?>
-    </div>
-  </div>
-
   <?php
-    $esc = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
-    $tagHostsTitle = \Nidan\I18n\LangTools::t('Nodi con tag');
-    $tagHostsLoading = \Nidan\I18n\LangTools::t('Caricamento nodi...');
-    $tagHostsEmpty = \Nidan\I18n\LangTools::t('Nessun nodo con questo tag.');
-    $tagHostsError = \Nidan\I18n\LangTools::t('Errore caricamento nodi.');
-    $tagHostsNetworkError = \Nidan\I18n\LangTools::t('Errore di comunicazione con il server.');
+    $tagHostsTitle = $t('Nodi con tag');
+    $tagHostsLoading = $t('Caricamento nodi...');
+    $tagHostsEmpty = $t('Nessun nodo con questo tag.');
+    $tagHostsError = $t('Errore caricamento nodi.');
+    $tagHostsNetworkError = $t('Errore di comunicazione con il server.');
   ?>
   <dialog id="modal-tag-hosts" class="modal" aria-labelledby="modal-tag-hosts-title"
           data-label-loading="<?= $esc($tagHostsLoading) ?>"
@@ -688,18 +1892,18 @@ $contacts = (!empty($contactsRes['ok']) && is_array($contactsRes['data'])) ? $co
           data-label-network-error="<?= $esc($tagHostsNetworkError) ?>">
     <div class="modal-header">
       <h3 id="modal-tag-hosts-title"><?= $esc($tagHostsTitle) ?> <span id="tagHostsTagName"></span></h3>
-      <button type="button" class="modal-close" data-close-modal aria-label="Chiudi">×</button>
+      <button type="button" class="modal-close" data-close-modal aria-label="<?= $esc($t('Chiudi')) ?>">×</button>
     </div>
     <div class="modal-body">
       <p id="tagHostsLoading" class="muted"><?= $esc($tagHostsLoading) ?></p>
       <div id="tagHostsError" class="alert alert-err" hidden></div>
       <p id="tagHostsEmpty" class="muted" hidden><?= $esc($tagHostsEmpty) ?></p>
       <table id="tagHostsTable" hidden>
-        <thead><tr><th>IP</th><th>Hostname</th><th>Stato</th></tr></thead>
+        <thead><tr><th>IP</th><th>Hostname</th><th><?= $esc($t('Stato')) ?></th></tr></thead>
         <tbody id="tagHostsTableBody"></tbody>
       </table>
       <div class="modal-actions">
-        <button type="button" class="btn" data-close-modal>Chiudi</button>
+        <button type="button" class="btn" data-close-modal><?= $esc($t('Chiudi')) ?></button>
       </div>
     </div>
   </dialog>
@@ -707,4 +1911,3 @@ $contacts = (!empty($contactsRes['ok']) && is_array($contactsRes['data'])) ? $co
 </div>
 <script src="/js/modals.js" defer></script>
 <script src="/js/host_detail.js" defer></script>
-

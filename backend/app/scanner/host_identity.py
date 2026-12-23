@@ -19,7 +19,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import socket
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import select
@@ -85,6 +88,33 @@ def read_arp_table() -> dict[str, str]:
     return table
 
 
+_HOSTNAME_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="nidan-hostname")
+
+
+@lru_cache(maxsize=4096)
+def _reverse_lookup_cached(ip_address: str) -> str | None:
+    try:
+        name, _, _ = socket.gethostbyaddr(ip_address)
+    except OSError:
+        return None
+    clean = str(name or "").strip().rstrip(".")
+    if not clean or clean == ip_address:
+        return None
+    return clean[:255]
+
+
+def resolve_hostname(ip_address: str | None, timeout: float = 0.6) -> str | None:
+    """Best-effort reverse DNS resolution with a short timeout."""
+    ip = str(ip_address or "").strip()
+    if not ip:
+        return None
+    try:
+        future = _HOSTNAME_POOL.submit(_reverse_lookup_cached, ip)
+        return future.result(timeout=max(0.1, timeout))
+    except Exception:
+        return None
+
+
 def lookup_mac(ip_address: str) -> str | None:
     return read_arp_table().get(ip_address)
 
@@ -143,6 +173,8 @@ def resolve_host_for_observation(
     Restituisce ``(host, is_new_host, was_up)``.
     """
     normalized_mac = normalize_mac(mac_address)
+    if not (hostname or "").strip():
+        hostname = resolve_hostname(ip_address)
     fingerprint = compute_host_fingerprint(normalized_mac, hostname, port_signatures)
 
     host = db.scalar(select(Host).where(Host.ip_address == ip_address))

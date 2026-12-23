@@ -12,6 +12,20 @@ declare(strict_types=1);
 
 $findingsRes = $api->request('GET', 'vulnerabilities/findings?status=open');
 $findings = (!empty($findingsRes['ok']) && is_array($findingsRes['data'])) ? $findingsRes['data'] : [];
+$hostFilter = (int)($_GET['host_id'] ?? 0);
+$hostFilterLabel = '';
+if ($hostFilter > 0) {
+    $filteredFindings = [];
+    foreach ($findings as $finding) {
+        if ((int)($finding['host_id'] ?? 0) === $hostFilter) {
+            $filteredFindings[] = $finding;
+            if ($hostFilterLabel === '') {
+                $hostFilterLabel = trim((string)($finding['ip_address'] ?? '') . ' ' . (string)($finding['hostname'] ?? ''));
+            }
+        }
+    }
+    $findings = $filteredFindings;
+}
 
 $severityClass = [
     'critical' => 'sev-critical',
@@ -26,6 +40,13 @@ $severityClass = [
   <p class="muted">
     Elenco delle vulnerabilità attive (stato aperto) rilevate sui nodi. Clicca sull'IP per aprire la scheda del nodo.
   </p>
+  <?php if ($hostFilter > 0): ?>
+    <div class="hdt-hint">
+      <i class="fa-solid fa-filter" aria-hidden="true"></i>
+      <span><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Filtro nodo'), ENT_QUOTES, 'UTF-8') ?> #<?= $hostFilter ?><?= $hostFilterLabel !== '' ? ' — ' . htmlspecialchars($hostFilterLabel, ENT_QUOTES, 'UTF-8') : '' ?></span>
+      <a class="btn btn-sm" href="?page=vulnerabilities"><?= htmlspecialchars(\Nidan\I18n\LangTools::t('Reset filtro'), ENT_QUOTES, 'UTF-8') ?></a>
+    </div>
+  <?php endif; ?>
   <table>
     <thead>
       <tr>

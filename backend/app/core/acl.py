@@ -34,6 +34,7 @@ ACL_FEATURES: dict[str, str] = {
     "monitoring": "Monitoring Attivo",
     "notifications": "Canali di Notifica",
     "users": "Gestione Utenti, Gruppi & ACL",
+    "retention": "Data Retention & System Health",
 }
 
 

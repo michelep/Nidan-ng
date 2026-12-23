@@ -140,13 +140,14 @@ $sortLink = function (string $column) use ($sort, $dir, $buildUrl): array {
       <input type="hidden" name="dir" value="<?= htmlspecialchars($dir, ENT_QUOTES, 'UTF-8') ?>">
       <input type="search" name="q" value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>"
              placeholder="Cerca negli eventi (ID, data, tipo, host, descrizione...)" aria-label="Cerca eventi">
+      <label class="checkbox-inline events-unack-filter">
+        <input type="checkbox" name="only_unacknowledged" value="1" class="checkbox-auto"
+               <?= $onlyUnacknowledged ? 'checked' : '' ?>>
+        <span>Solo Non Gestiti</span>
+      </label>
       <button type="submit" class="btn">Cerca</button>
-      <?php if ($search !== ''): ?>
-        <a class="btn btn-sm" href="<?= htmlspecialchars($buildUrl(['q' => '']), ENT_QUOTES, 'UTF-8') ?>">Reset</a>
-      <?php endif; ?>
-      <?php if ($onlyUnacknowledged): ?>
-        <span class="badge badge-down">Solo Non Gestiti</span>
-        <a class="btn btn-sm" href="<?= htmlspecialchars($buildUrl(['only_unacknowledged' => '', 'pg' => 1]), ENT_QUOTES, 'UTF-8') ?>">Tutti gli eventi</a>
+      <?php if ($search !== '' || $onlyUnacknowledged): ?>
+        <a class="btn btn-sm" href="?page=events">Reset</a>
       <?php endif; ?>
     </form>
     <?php if ($canWriteEvents): ?>
@@ -180,9 +181,14 @@ $sortLink = function (string $column) use ($sort, $dir, $buildUrl): array {
           $evId = (int)($ev['id'] ?? 0);
           $detectedRaw = (string)($ev['detected_at'] ?? '');
           $detectedDisplay = $detectedRaw !== '' ? str_replace('T', ' ', substr($detectedRaw, 0, 19)) : '-';
-          $portInfo = !empty($ev['port_number'])
-              ? htmlspecialchars((string)($ev['ip_address'] ?? '') . ':' . (string)$ev['port_number'] . '/' . (string)($ev['protocol'] ?? ''), ENT_QUOTES, 'UTF-8')
-              : htmlspecialchars((string)($ev['ip_address'] ?? ''), ENT_QUOTES, 'UTF-8');
+          $evHostId = (int)($ev['host_id'] ?? 0);
+          $portInfoRaw = !empty($ev['port_number'])
+              ? (string)($ev['ip_address'] ?? '') . ':' . (string)$ev['port_number'] . '/' . (string)($ev['protocol'] ?? '')
+              : (string)($ev['ip_address'] ?? '');
+          $portInfoHtml = '<code>' . htmlspecialchars($portInfoRaw, ENT_QUOTES, 'UTF-8') . '</code>';
+          if ($evHostId > 0) {
+              $portInfoHtml = '<a class="dashboard-host-link" href="?page=host_detail&amp;id=' . $evHostId . '">' . $portInfoHtml . '</a>';
+          }
           $evRequiresAck = !empty($ev['requires_ack']);
           $evAcknowledged = !empty($ev['acknowledged']);
         ?>
@@ -190,7 +196,7 @@ $sortLink = function (string $column) use ($sort, $dir, $buildUrl): array {
           <td><code>#<?= $evId ?></code></td>
           <td><?= htmlspecialchars($detectedDisplay, ENT_QUOTES, 'UTF-8') ?></td>
           <td><code><?= htmlspecialchars((string)($ev['event_type'] ?? ''), ENT_QUOTES, 'UTF-8') ?></code></td>
-          <td><code><?= $portInfo ?></code></td>
+          <td><?= $portInfoHtml ?></td>
           <td><?= htmlspecialchars((string)($ev['summary'] ?? ''), ENT_QUOTES, 'UTF-8') ?></td>
           <td>
             <?php if ($evAcknowledged): ?>

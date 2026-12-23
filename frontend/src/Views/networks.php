@@ -159,8 +159,32 @@ $sites = (!empty($sitesRes['ok']) && is_array($sitesRes['data'])) ? $sitesRes['d
 $agentsRes = $api->request('GET', 'agents');
 $agents = (!empty($agentsRes['ok']) && is_array($agentsRes['data'])) ? $agentsRes['data'] : [];
 
-$scansRes = $api->request('GET', 'scans?limit=50');
-$scans = (!empty($scansRes['ok']) && is_array($scansRes['data'])) ? $scansRes['data'] : [];
+$scansPerPage = 15;
+$scansPage = max(1, (int)($_GET['spg'] ?? 1));
+$fetchScansPage = function (int $page) use ($api, $scansPerPage): array {
+    $offset = ($page - 1) * $scansPerPage;
+    $res = $api->request('GET', "scans/paged?limit={$scansPerPage}&offset={$offset}");
+    if (!empty($res['ok']) && is_array($res['data'])) {
+        return [
+            'items' => is_array($res['data']['items'] ?? null) ? $res['data']['items'] : [],
+            'total' => (int)($res['data']['total'] ?? 0),
+        ];
+    }
+    return ['items' => [], 'total' => 0];
+};
+$scansResult = $fetchScansPage($scansPage);
+$scans = $scansResult['items'];
+$scansTotal = $scansResult['total'];
+$scansTotalPages = max(1, (int)ceil($scansTotal / $scansPerPage));
+if ($scansPage > $scansTotalPages) {
+    $scansPage = $scansTotalPages;
+    $scansResult = $fetchScansPage($scansPage);
+    $scans = $scansResult['items'];
+    $scansTotal = $scansResult['total'];
+}
+$scansPageUrl = function (int $page): string {
+    return '?page=networks&spg=' . $page;
+};
 
 $criticalityOptions = [
     'critical' => 'Critico',
@@ -494,6 +518,27 @@ $formatNextScan = function (?string $raw): array {
       <?php endif; ?>
     </tbody>
   </table>
+  <div class="pagination">
+    <span class="muted">
+      <?= $esc($t('Pagina {page} di {pages} — {total} scansioni', [
+          'page' => $scansPage,
+          'pages' => $scansTotalPages,
+          'total' => $scansTotal,
+      ])) ?>
+    </span>
+    <?php if ($scansPage > 1): ?>
+      <a class="btn btn-sm" href="<?= $esc($scansPageUrl($scansPage - 1)) ?>">‹ <?= $esc($t('Prec')) ?></a>
+    <?php endif; ?>
+    <?php $startScanPage = max(1, $scansPage - 2); $endScanPage = min($scansTotalPages, $scansPage + 2); ?>
+    <?php for ($p = $startScanPage; $p <= $endScanPage; $p++): ?>
+      <a class="btn btn-sm <?= $p === $scansPage ? 'btn-primary' : '' ?>"
+         href="<?= $esc($scansPageUrl($p)) ?>"
+         <?= $p === $scansPage ? 'aria-current="page"' : '' ?>><?= $p ?></a>
+    <?php endfor; ?>
+    <?php if ($scansPage < $scansTotalPages): ?>
+      <a class="btn btn-sm" href="<?= $esc($scansPageUrl($scansPage + 1)) ?>"><?= $esc($t('Succ')) ?> ›</a>
+    <?php endif; ?>
+  </div>
 </div>
 
 <?php

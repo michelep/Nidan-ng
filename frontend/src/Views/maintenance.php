@@ -282,6 +282,13 @@ $editValues = $editWindow ?? [
     'suppress_notifications' => true,
     'suppress_ack_actionable' => true,
 ];
+$newHostId = (int)($_GET['new_host_id'] ?? 0);
+if ($newHostId > 0 && $canWriteMaintenance && $newWindow === null) {
+    $createValues['scope_type'] = 'host';
+    $createValues['scope_id'] = $newHostId;
+    $createValues['name'] = $t('Manutenzione programmata nodo #{id}', ['id' => $newHostId]);
+    $activeModal = 'modal-new-window';
+}
 
 $statusLabels = [
     'active' => $t('Attivo'),

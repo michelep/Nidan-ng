@@ -67,7 +67,7 @@ $buildUrl = static function (array $overrides = []) use ($filterAction, $filterU
 };
 ?>
 <div class="card">
-  <h2><?= $esc($t('Log delle Azioni')) ?></h2>
+  <h2><?= $esc($t('Logs')) ?></h2>
   <p class="muted"><?= $esc($t('Registro cronologico delle operazioni eseguite sulla piattaforma.')) ?></p>
 
   <form method="get" class="grid-2" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end;">
@@ -87,44 +87,87 @@ $buildUrl = static function (array $overrides = []) use ($filterAction, $filterU
     </div>
   </form>
 
-  <table>
-    <thead>
-      <tr>
-        <th><?= $esc($t('Data / Ora')) ?></th>
-        <th><?= $esc($t('Utente')) ?></th>
-        <th><?= $esc($t('Azione')) ?></th>
-        <th><?= $esc($t('Entità')) ?></th>
-        <th><?= $esc($t('Descrizione')) ?></th>
-        <th><?= $esc($t('IP Origine')) ?></th>
-      </tr>
-    </thead>
-    <tbody>
-      <?php foreach ($logs as $row): ?>
+  <div class="logs-table-wrap">
+    <table class="logs-table">
+      <thead>
         <tr>
-          <td><?= $esc((string)($row['created_at'] ?? '')) ?></td>
-          <td><strong><?= $esc((string)($row['username'] ?? 'sistema')) ?></strong></td>
-          <td><span class="badge"><?= $esc((string)($row['action'] ?? '')) ?></span></td>
-          <td>
-            <?php if (!empty($row['entity_type'])): ?>
-              <code><?= $esc((string)$row['entity_type'] . (!empty($row['entity_id']) ? '#' . $row['entity_id'] : '')) ?></code>
-            <?php else: ?>
-              <span class="muted">-</span>
-            <?php endif; ?>
-          </td>
-          <td>
-            <?= $esc((string)($row['description'] ?? '')) ?>
-            <?php if (!empty($row['metadata_json']) && is_array($row['metadata_json'])): ?>
-              <div class="muted"><code><?= $esc(json_encode($row['metadata_json'], JSON_UNESCAPED_UNICODE)) ?></code></div>
-            <?php endif; ?>
-          </td>
-          <td><code><?= $esc((string)($row['ip_address'] ?? '-')) ?></code></td>
+          <th><?= $esc($t('Data / Ora')) ?></th>
+          <th><?= $esc($t('Utente')) ?></th>
+          <th><?= $esc($t('Azione')) ?></th>
+          <th><?= $esc($t('Entità')) ?></th>
+          <th><?= $esc($t('Descrizione')) ?></th>
         </tr>
-      <?php endforeach; ?>
-      <?php if (!$logs): ?>
-        <tr><td colspan="6" class="muted"><?= $esc($t('Nessun log trovato per i filtri selezionati.')) ?></td></tr>
-      <?php endif; ?>
-    </tbody>
-  </table>
+      </thead>
+      <tbody>
+        <?php foreach ($logs as $row): ?>
+          <tr>
+            <td class="muted"><?= $esc((string)($row['created_at'] ?? '')) ?></td>
+            <td><strong><?= $esc((string)($row['username'] ?? 'sistema')) ?></strong></td>
+            <td>
+              <?php
+                $actionValue = (string)($row['action'] ?? '');
+                $actionLower = strtolower($actionValue);
+                $actionBadgeClass = 'log-badge-info';
+                if (str_contains($actionLower, 'host_down')
+                    || str_contains($actionLower, 'service_closed')
+                    || str_contains($actionLower, 'failed')
+                    || str_contains($actionLower, 'error')
+                    || str_contains($actionLower, 'delete')
+                    || str_contains($actionLower, 'removed')
+                ) {
+                    $actionBadgeClass = 'log-badge-danger';
+                } elseif (str_contains($actionLower, 'host_up')
+                    || str_contains($actionLower, 'host_discovered')
+                    || str_contains($actionLower, 'service_discovered')
+                    || str_contains($actionLower, 'service_opened')
+                    || str_contains($actionLower, 'create')
+                    || str_contains($actionLower, 'recovered')
+                    || str_contains($actionLower, 'success')
+                    || str_contains($actionLower, 'enabled')
+                    || str_contains($actionLower, 'activated')
+                ) {
+                    $actionBadgeClass = 'log-badge-success';
+                } elseif (str_contains($actionLower, 'update')
+                    || str_contains($actionLower, 'changed')
+                    || str_contains($actionLower, 'ack')
+                    || str_contains($actionLower, 'skipped')
+                    || str_contains($actionLower, 'suppressed')
+                    || str_contains($actionLower, 'maintenance')
+                    || str_contains($actionLower, 'disabled')
+                    || str_contains($actionLower, 'pause')
+                ) {
+                    $actionBadgeClass = 'log-badge-warning';
+                } elseif (str_contains($actionLower, 'sync')
+                    || str_contains($actionLower, 'scan')
+                    || str_contains($actionLower, 'webhook')
+                    || str_contains($actionLower, 'notification')
+                ) {
+                    $actionBadgeClass = 'log-badge-info';
+                }
+              ?>
+              <span class="badge log-action-badge <?= $esc($actionBadgeClass) ?>"><?= $esc($actionValue) ?></span>
+            </td>
+            <td>
+              <?php if (!empty($row['entity_type'])): ?>
+                <code><?= $esc((string)$row['entity_type'] . (!empty($row['entity_id']) ? '#' . $row['entity_id'] : '')) ?></code>
+              <?php else: ?>
+                <span class="muted">-</span>
+              <?php endif; ?>
+            </td>
+            <td class="log-description-cell">
+              <div class="log-description-text"><?= $esc((string)($row['description'] ?? '')) ?></div>
+              <?php if (!empty($row['metadata_json']) && is_array($row['metadata_json'])): ?>
+                <div class="log-metadata"><code><?= $esc(json_encode($row['metadata_json'], JSON_UNESCAPED_UNICODE)) ?></code></div>
+              <?php endif; ?>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        <?php if (!$logs): ?>
+          <tr><td colspan="5" class="muted"><?= $esc($t('Nessun log trovato per i filtri selezionati.')) ?></td></tr>
+        <?php endif; ?>
+      </tbody>
+    </table>
+  </div>
 
   <div class="pagination">
     <span class="muted"><?= $esc($t('Pagina {page} di {pages} — {total} log', ['page' => $currentPage, 'pages' => $totalPages, 'total' => $total])) ?></span>
