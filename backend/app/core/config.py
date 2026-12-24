@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     APP_NAME: str = "Nidan-ng"
-    APP_VERSION: str = "0.0.4"
+    APP_VERSION: str = "0.0.5"
     APP_AUTHOR: str = 'Michele "o-zone@zerozone.it" Pinassi'
     APP_WEBSITE: str = "https://www.zerozone.it"
     APP_LICENSE: str = "GNU General Public License v3.0 (GPL-3.0)"

@@ -2,7 +2,7 @@
   "name": "nidan-ng/frontend",
   "description": "Console web PHP per Nidan-ng",
   "type": "project",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "require": {
     "php": ">=8.1",
     "ext-curl": "*",

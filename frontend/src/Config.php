@@ -5,7 +5,7 @@ namespace Nidan;
 
 final class Config
 {
-    public const VERSION = '0.0.4';
+    public const VERSION = '0.0.5';
     public const AUTHOR = 'Michele "o-zone@zerozone.it" Pinassi';
     public const WEBSITE = 'https://www.zerozone.it';
     public const LICENSE = 'GNU General Public License v3.0 (GPL-3.0)';

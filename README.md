@@ -4,7 +4,7 @@ Nidan-ng is a self-hosted network monitoring, asset inventory, vulnerability tra
 
 It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** database and a lightweight **Python scan agent** to provide a complete operational view of a network without requiring a heavyweight SIEM stack.
 
-- **Version:** `0.0.4`
+- **Version:** `0.0.5`
 - **Author:** Michele "o-zone@zerozero.it" Pinassi
 - **Website:** <https://www.zerozone.it>
 - **License:** GNU General Public License v3.0 (GPL-3.0)

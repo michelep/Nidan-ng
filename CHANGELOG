@@ -5,6 +5,17 @@ All notable changes to **Nidan-ng** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.5] - 2026-12-24
+
+- Host detail cockpit redesign with operational header, KPI strip, Overview/Security & Vulns/Activity & Changes/Diagnostics tabs, Forget node and 24h/48h uptime widget with drill-down.
+- Lightweight uptime fallback from periodic scan observations/events when active monitoring checks are not configured.
+- On-demand LLM Risk Analysis (OpenWebUI/Gemini/Claude) with redacted token-optimized context, MariaDB prompt-hash cache, external endpoint confirmation and ACL `llm`.
+- Daily Digest opt-in preferences, SMTP mailer with TLS/STARTTLS, CID-embedded local logo, rate-limited test digest, idempotent delivery audit and locked CLI worker.
+- Data Retention & System Health: policies/rollup/batch worker, DB/disk telemetry with TTL cache, thresholds/trend, run history, ACL `retention` and Import/Export restore guardrails.
+- Periodic TLS/SSL certificate verification worker with SNI, local CA bundle support, expiry/hostname/chain status, host detail TLS card, digest alerts and LLM context metadata.
+- Collapsible ACL-aware grouped sidebar with quick filter, rail mode and persisted state.
+- Monitored networks scan history pagination, Network Events unacknowledged filter, Logs action badges/filters and hosts scan observations migration (`0023`).
+
 ## [0.0.4] - 2026-12-21
 
 - Hostname resolution fallback and clickable hostnames in node list/detail; external HTTP link icon on host detail.
@@ -63,6 +74,7 @@ Prima release pubblica di Nidan-ng.
 - Password hashate con Argon2; token agente salvati solo come hash; JWT firmato; firma HMAC opzionale per i webhook.
 - Nessuna credenziale o file `.env` versionato; virtualenv e dipendenze escluse dal repository tramite `.gitignore`.
 
+[0.0.5]: https://www.zerozone.it
 [0.0.4]: https://www.zerozone.it
 [0.0.3]: https://www.zerozone.it
 [0.0.2]: https://www.zerozone.it
