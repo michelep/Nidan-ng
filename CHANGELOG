@@ -5,6 +5,15 @@ All notable changes to **Nidan-ng** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.4] - 2026-12-21
+
+- Hostname resolution fallback and clickable hostnames in node list/detail; external HTTP link icon on host detail.
+- Host detail assignments section with resolved user/contact/group names.
+- Contacts editing with dedicated functional contact groups (separate from ACL user groups), Groups columns, clickable group member drill-down in Contacts and Users pages.
+- Network events host links to node detail page.
+- Ports & Daemons banner sanitization, open|filtered UDP state and fingerprint diagnostics.
+- Intel CVE/CWE/KEV feed filters, sorting, pagination, KEV metadata and technology host drill-down.
+
 ## [0.0.3] - 2026-12-21
 
 - Monitored networks: added edit modal dialog and delete action.
@@ -54,6 +63,7 @@ Prima release pubblica di Nidan-ng.
 - Password hashate con Argon2; token agente salvati solo come hash; JWT firmato; firma HMAC opzionale per i webhook.
 - Nessuna credenziale o file `.env` versionato; virtualenv e dipendenze escluse dal repository tramite `.gitignore`.
 
+[0.0.4]: https://www.zerozone.it
 [0.0.3]: https://www.zerozone.it
 [0.0.2]: https://www.zerozone.it
 [0.0.1]: https://www.zerozone.it

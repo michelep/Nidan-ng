@@ -961,6 +961,109 @@ CREATE TABLE IF NOT EXISTS `monitor_checks_rollups` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
+CREATE TABLE IF NOT EXISTS `host_ai_assessments` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `provider` varchar(32) NOT NULL,
+  `model` varchar(120) NOT NULL,
+  `prompt_hash` varchar(64) NOT NULL,
+  `result_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`result_json`)),
+  `context_chars` int(11) NOT NULL DEFAULT 0,
+  `estimated_tokens` int(11) NOT NULL DEFAULT 0,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_host_ai_assessments_host_time` (`host_id`,`created_at`),
+  KEY `idx_host_ai_assessments_prompt` (`host_id`,`provider`,`model`,`prompt_hash`,`created_at`),
+  CONSTRAINT `fk_host_ai_assessments_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_host_ai_assessments_user` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `user_digest_preferences` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `enabled` tinyint(1) NOT NULL DEFAULT 0,
+  `delivery_time` varchar(5) NOT NULL DEFAULT '08:00',
+  `timezone` varchar(64) NOT NULL DEFAULT 'UTC',
+  `channel` varchar(32) NOT NULL DEFAULT 'email',
+  `min_severity` enum('info','low','medium','high','critical') NOT NULL DEFAULT 'medium',
+  `only_actionable_unacked` tinyint(1) NOT NULL DEFAULT 0,
+  `include_kev` tinyint(1) NOT NULL DEFAULT 1,
+  `include_maintenance` tinyint(1) NOT NULL DEFAULT 1,
+  `scope_mode` enum('all','critical','assigned') NOT NULL DEFAULT 'all',
+  `skip_if_empty` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_user_digest_preferences_user` (`user_id`),
+  CONSTRAINT `fk_user_digest_preferences_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `user_digest_deliveries` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `digest_date` date NOT NULL,
+  `status` enum('sent','skipped','failed') NOT NULL DEFAULT 'skipped',
+  `summary_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`summary_json`)),
+  `error_message` text DEFAULT NULL,
+  `sent_at` datetime(6) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_user_digest_deliveries_user_date` (`user_id`,`digest_date`),
+  KEY `idx_user_digest_deliveries_user_created` (`user_id`,`created_at`),
+  CONSTRAINT `fk_user_digest_deliveries_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_tls_certificates` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `port` int(11) NOT NULL,
+  `sni_host` varchar(255) NOT NULL DEFAULT '',
+  `subject_cn` varchar(255) DEFAULT NULL,
+  `issuer_cn` varchar(255) DEFAULT NULL,
+  `serial_sha256` varchar(64) DEFAULT NULL,
+  `tls_version` varchar(32) DEFAULT NULL,
+  `cipher_suite` varchar(128) DEFAULT NULL,
+  `not_before` datetime(6) DEFAULT NULL,
+  `not_after` datetime(6) DEFAULT NULL,
+  `days_remaining` int(11) DEFAULT NULL,
+  `is_self_signed` tinyint(1) NOT NULL DEFAULT 0,
+  `is_chain_valid` tinyint(1) NOT NULL DEFAULT 0,
+  `is_hostname_match` tinyint(1) NOT NULL DEFAULT 0,
+  `status` enum('ok','warning','critical','expired','error') NOT NULL DEFAULT 'error',
+  `last_error` text DEFAULT NULL,
+  `checked_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_host_tls_certificates_endpoint` (`host_id`,`port`,`sni_host`),
+  KEY `idx_host_tls_certificates_expiry` (`not_after`,`status`),
+  KEY `idx_host_tls_certificates_status` (`status`),
+  CONSTRAINT `fk_host_tls_certificates_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_scan_observations` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `scan_job_id` int(11) DEFAULT NULL,
+  `observed_at` datetime(6) NOT NULL,
+  `is_up` tinyint(1) NOT NULL DEFAULT 0,
+  `open_ports_count` int(11) NOT NULL DEFAULT 0,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_host_scan_observations_job_host` (`scan_job_id`,`host_id`),
+  KEY `idx_host_scan_observations_host_time` (`host_id`,`observed_at`),
+  KEY `idx_host_scan_observations_time` (`observed_at`),
+  CONSTRAINT `fk_host_scan_observations_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_host_scan_observations_job` FOREIGN KEY (`scan_job_id`) REFERENCES `scan_jobs` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
   `version` varchar(128) NOT NULL,
   `applied_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
@@ -1008,7 +1111,8 @@ CROSS JOIN (
     SELECT 'monitoring' UNION ALL
     SELECT 'notifications' UNION ALL
     SELECT 'users' UNION ALL
-    SELECT 'retention'
+    SELECT 'retention' UNION ALL
+    SELECT 'llm'
 ) f
 WHERE g.name = 'Admins'
 ON DUPLICATE KEY UPDATE can_read = 1, can_write = 1;

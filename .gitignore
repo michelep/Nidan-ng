@@ -1,26 +1,29 @@
-# Python cache & build artifacts
+# --- Python ---
 __pycache__/
 *.py[cod]
-*$py.class
+*.pyo
+.venv/
+venv/
+env/
 *.egg-info/
 .pytest_cache/
-.ruff_cache/
 .mypy_cache/
+.ruff_cache/
 
-# Virtual environments
-venv/
-.venv/
-
-# Temporary & backup files
-*.tmp
-*.temp
-*.bak
-*.swp
-*.swo
-*~
-*.log
+# --- Environment / secrets ---
 .env
+.env.*
+!.env.example
+!.env.*.example
 
-# OS & editor files
+# --- Node / PHP dependencies ---
+node_modules/
+vendor/
+frontend/vendor/
+
+# --- Build / runtime artifacts ---
+*.sqlite
+*.sqlite3
+*.log
 .DS_Store
-Thumbs.db
+backend/reports_output/

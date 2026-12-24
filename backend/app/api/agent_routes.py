@@ -38,6 +38,7 @@ from app.models.models import (
     ActionLog,
     Host,
     HostMonitor,
+    HostScanObservation,
     Port,
     ScanAgent,
     ScanJob,
@@ -808,6 +809,29 @@ def submit_job_results(
             scan_job_id=job.id,
             network_id=job.network_id,
         )
+
+        observation = db.scalar(
+            select(HostScanObservation).where(
+                HostScanObservation.scan_job_id == job.id,
+                HostScanObservation.host_id == host.id,
+            )
+        )
+        observed_at_naive = now.astimezone(timezone.utc).replace(tzinfo=None)
+        open_ports_seen = sum(1 for p in h_in.open_ports if (p.state or "open") == "open")
+        if observation is None:
+            db.add(
+                HostScanObservation(
+                    host_id=host.id,
+                    scan_job_id=job.id,
+                    observed_at=observed_at_naive,
+                    is_up=bool(is_now_up),
+                    open_ports_count=int(open_ports_seen),
+                )
+            )
+        else:
+            observation.observed_at = observed_at_naive
+            observation.is_up = bool(is_now_up)
+            observation.open_ports_count = int(open_ports_seen)
 
         open_keys: set[tuple[str, int]] = set()
         if is_now_up:

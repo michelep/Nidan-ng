@@ -4704,3 +4704,192 @@ a.badge-maintenance:focus-visible {
     padding: 12px 10px;
   }
 }
+
+/* Dettaglio Nodo: analisi di rischio LLM on-demand */
+.llm-analysis-card {
+  min-width: 0;
+}
+
+.llm-header-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.llm-context-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.llm-context-stats .hdt-kpi-value {
+  font-size: 0.8rem;
+}
+
+.llm-result {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(9, 18, 32, 0.28);
+  min-width: 0;
+}
+
+.llm-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.llm-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.llm-result-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.llm-result-block {
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: rgba(9, 18, 32, 0.22);
+  min-width: 0;
+}
+
+.llm-result-block h4 {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.llm-block-text {
+  margin: 6px 0 0;
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.llm-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.llm-form {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.llm-refresh-check {
+  align-self: end;
+  margin-bottom: 12px;
+}
+
+.llm-form-actions {
+  justify-content: flex-start;
+}
+
+/* Preferenze utente: Daily Digest */
+.digest-card {
+  min-width: 0;
+}
+
+.digest-enable-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+
+.digest-checkboxes {
+  margin-top: 4px;
+  margin-bottom: 10px;
+}
+
+.digest-actions {
+  justify-content: flex-start;
+}
+
+.digest-test-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 14px 0 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.digest-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.82rem;
+}
+
+.digest-error-text {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .llm-result-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .llm-form-actions .btn,
+  .digest-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* Dettaglio Nodo: certificati TLS / SSL */
+.tls-certificates-card {
+  min-width: 0;
+}
+
+.hdt-tls-table {
+  width: 100%;
+  min-width: 760px;
+}
+
+.hdt-tls-table td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.hdt-tls-flag {
+  margin-top: 4px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+}
+
+.hdt-tls-error {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}

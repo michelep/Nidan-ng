@@ -17,6 +17,8 @@ from app.api.backup_routes import backup_router
 from app.api.report_routes import report_router
 from app.api.maintenance_routes import maintenance_router
 from app.api.retention_routes import retention_router
+from app.api.llm_routes import llm_router
+from app.api.digest_routes import digest_router
 
 api_router = APIRouter()
 api_router.include_router(auth_router)
@@ -30,3 +32,5 @@ api_router.include_router(acl_router)
 api_router.include_router(me_router)
 api_router.include_router(webhook_router)
 api_router.include_router(retention_router)
+api_router.include_router(llm_router)
+api_router.include_router(digest_router)

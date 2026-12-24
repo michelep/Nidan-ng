@@ -969,3 +969,128 @@ class MonitorCheckRollup(Base):
         DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
+class HostAiAssessment(Base):
+    __tablename__ = "host_ai_assessments"
+    __table_args__ = (
+        Index("idx_host_ai_assessments_host_time", "host_id", "created_at"),
+        Index("idx_host_ai_assessments_prompt", "host_id", "provider", "model", "prompt_hash", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(120), nullable=False)
+    prompt_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    result_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    context_chars: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estimated_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+
+
+class UserDigestPreference(Base):
+    __tablename__ = "user_digest_preferences"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_user_digest_preferences_user"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    delivery_time: Mapped[str] = mapped_column(String(5), default="08:00", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), default="email", nullable=False)
+    min_severity: Mapped[str] = mapped_column(
+        Enum("info", "low", "medium", "high", "critical"), default="medium", nullable=False
+    )
+    only_actionable_unacked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    include_kev: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    include_maintenance: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    scope_mode: Mapped[str] = mapped_column(
+        Enum("all", "critical", "assigned"), default="all", nullable=False
+    )
+    skip_if_empty: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class UserDigestDelivery(Base):
+    __tablename__ = "user_digest_deliveries"
+    __table_args__ = (
+        UniqueConstraint("user_id", "digest_date", name="uq_user_digest_deliveries_user_date"),
+        Index("idx_user_digest_deliveries_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    digest_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum("sent", "skipped", "failed"), default="skipped", nullable=False
+    )
+    summary_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+class HostTlsCertificate(Base):
+    __tablename__ = "host_tls_certificates"
+    __table_args__ = (
+        UniqueConstraint("host_id", "port", "sni_host", name="uq_host_tls_certificates_endpoint"),
+        Index("idx_host_tls_certificates_expiry", "not_after", "status"),
+        Index("idx_host_tls_certificates_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    sni_host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    subject_cn: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    issuer_cn: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    serial_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tls_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cipher_suite: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    not_after: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    days_remaining: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_self_signed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_chain_valid: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_hostname_match: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum("ok", "warning", "critical", "expired", "error"), default="error", nullable=False
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+class HostScanObservation(Base):
+    __tablename__ = "host_scan_observations"
+    __table_args__ = (
+        UniqueConstraint("scan_job_id", "host_id", name="uq_host_scan_observations_job_host"),
+        Index("idx_host_scan_observations_host_time", "host_id", "observed_at"),
+        Index("idx_host_scan_observations_time", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
+    scan_job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("scan_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime(6), nullable=False)
+    is_up: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    open_ports_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+

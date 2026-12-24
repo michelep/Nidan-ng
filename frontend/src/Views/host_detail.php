@@ -25,6 +25,9 @@ $canWriteHosts = !empty($perms['hosts']['write']) || $isAdmin;
 $canWriteVulns = !empty($perms['vulnerabilities']['write']) || $isAdmin;
 $canWriteScans = !empty($perms['networks']['write']) || $isAdmin;
 $canWriteMaintenance = !empty($perms['maintenance']['write']) || $isAdmin;
+$canReadLlm = $isAdmin || !empty($perms['llm']['read']) || !empty($perms['llm']['write']);
+$canWriteLlm = $isAdmin || !empty($perms['llm']['write']);
+$llmResult = null;
 
 $criticalityLabels = [
     'critical' => $t('Critico'),
@@ -342,6 +345,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $hostId > 0) {
                 }
             }
         }
+    } elseif ($action === 'run_llm_assessment') {
+        if (!$canWriteLlm) {
+            $flashError = $t('Non hai i permessi per eseguire analisi LLM.');
+        } else {
+            $llmBody = [
+                'provider' => trim((string)($_POST['provider'] ?? '')) ?: null,
+                'refresh' => isset($_POST['refresh']),
+                'confirm_external' => isset($_POST['confirm_external']),
+            ];
+            $llmRes = $api->request('POST', "hosts/{$hostId}/ai/assessment", $llmBody);
+            if (!empty($llmRes['ok']) && is_array($llmRes['data'])) {
+                $llmResult = $llmRes['data'];
+                $flashSuccess = !empty($llmResult['cached'])
+                    ? $t('Analisi LLM recuperata dalla cache.')
+                    : $t('Analisi LLM completata.');
+            } else {
+                $flashError = $t('Errore analisi LLM: {error}', [
+                    'error' => (string)($llmRes['error'] ?? $t('errore sconosciuto')),
+                ]);
+            }
+        }
     } elseif ($action === 'update_vuln_status') {
         if (!$canWriteVulns) {
             $flashError = 'Non hai i permessi di scrittura sulle Vulnerabilità.';
@@ -423,6 +447,18 @@ if ($activityFrom !== '' && $activityTo !== '') {
         $activityDetail = $activityDetailRes['data'];
     } else {
         $activityDetailError = (string)($activityDetailRes['error'] ?? $t('errore sconosciuto'));
+    }
+}
+
+$llmData = [];
+if ($canReadLlm) {
+    if (is_array($llmResult)) {
+        $llmData = $llmResult;
+    } else {
+        $llmOverviewRes = $api->request('GET', "hosts/{$hostId}/ai/assessment");
+        if (!empty($llmOverviewRes['ok']) && is_array($llmOverviewRes['data'])) {
+            $llmData = $llmOverviewRes['data'];
+        }
     }
 }
 ?>
@@ -658,6 +694,14 @@ if ($activityFrom !== '' && $activityTo !== '') {
       $uptimeMaintNames = is_array($uptime['maintenance_windows'] ?? null) ? $uptime['maintenance_windows'] : [];
       $uptimeRangeStart = (string)($uptime['range_start'] ?? '');
       $uptimeRangeEnd = (string)($uptime['range_end'] ?? '');
+      $uptimeSource = strtolower((string)($uptime['source'] ?? 'none'));
+      $uptimeSourceLabel = $uptimeSource === 'scan'
+          ? $t('Scansioni periodiche')
+          : ($uptimeSource === 'monitor' ? $t('Monitoraggio attivo') : '');
+      $uptimeScanReasonLabels = [
+          'scan_no_open_ports' => $t('Nessun servizio aperto rilevato dalla scansione'),
+          'scan_unreachable' => $t('Host non raggiungibile nella scansione'),
+      ];
       $uptimeStatusLabels = [
           'up' => $t('UP'),
           'degraded' => $t('DEGRADED'),
@@ -689,6 +733,9 @@ if ($activityFrom !== '' && $activityTo !== '') {
                 <?= $esc($uptimeStatusLabels[$lastUptimeStatus] ?? strtoupper($lastUptimeStatus)) ?>
               </span>
             <?php endif; ?>
+            <?php if ($uptimeSourceLabel !== ''): ?>
+              <span class="badge <?= $uptimeSource === 'monitor' ? 'badge-up' : '' ?>"><?= $esc($uptimeSourceLabel) ?></span>
+            <?php endif; ?>
             <?php if ($maintBuckets > 0): ?>
               <span class="badge hdt-badge-maint" title="<?= $esc(implode(', ', array_map('strval', $uptimeMaintNames))) ?>">
                 <?= $esc($t('MAINT')) ?> <?= (int)$maintBuckets ?>
@@ -700,6 +747,9 @@ if ($activityFrom !== '' && $activityTo !== '') {
             <span class="tabular-nums"><?= $esc($formatDate($lastChangeAt, '—')) ?></span>
             <?php if ($uptimeMaintNames): ?>
               · <?= $esc($t('Finestre di manutenzione')) ?>: <?= $esc(implode(', ', array_map('strval', $uptimeMaintNames))) ?>
+            <?php endif; ?>
+            <?php if ($uptimeSource === 'scan'): ?>
+              · <?= $esc($t('Fallback da scansioni periodiche: stato UP/DOWN derivato dalla presenza di porte aperte.')) ?>
             <?php endif; ?>
           </div>
         </div>
@@ -751,7 +801,9 @@ if ($activityFrom !== '' && $activityTo !== '') {
                   $tipParts[] = $bucketOkCount . ' OK / ' . $bucketFailCount . ' KO';
               }
               if (!empty($bucket['reason'])) {
-                  $tipParts[] = $t('Motivo') . ': ' . (string)$bucket['reason'];
+                  $reasonCode = (string)$bucket['reason'];
+                  $reasonLabel = $uptimeScanReasonLabels[$reasonCode] ?? $reasonCode;
+                  $tipParts[] = $t('Motivo') . ': ' . $reasonLabel;
               }
               if ($bucketSnmp) {
                   $tipParts[] = 'SNMP: ' . implode(', ', array_map('strval', $bucketSnmp));
@@ -1149,6 +1201,314 @@ if ($activityFrom !== '' && $activityTo !== '') {
       <?php endif; ?>
     </div>
 
+    <?php if ($canReadLlm): ?>
+      <?php
+        $llmProviders = is_array($llmData['providers'] ?? null) ? $llmData['providers'] : [];
+        $llmContext = is_array($llmData['context'] ?? null) ? $llmData['context'] : [];
+        $llmLatest = is_array($llmData['latest'] ?? null) ? $llmData['latest'] : null;
+        $llmEnabled = !empty($llmData['llm_enabled']);
+        $llmAvailableProviders = array_values(array_filter($llmProviders, static fn($p) => !empty($p['available'])));
+        $llmDefaultProvider = (string)($llmData['default_provider'] ?? 'openwebui');
+        $llmSelectedProvider = (string)($llmLatest['provider'] ?? $llmDefaultProvider);
+        $llmSelectedIsAvailable = false;
+        foreach ($llmAvailableProviders as $availableProvider) {
+            if ((string)($availableProvider['id'] ?? '') === $llmSelectedProvider) {
+                $llmSelectedIsAvailable = true;
+                break;
+            }
+        }
+        if (!$llmSelectedIsAvailable) {
+            $llmSelectedProvider = $llmAvailableProviders
+                ? (string)($llmAvailableProviders[0]['id'] ?? $llmDefaultProvider)
+                : $llmDefaultProvider;
+        }
+        $llmLatestResult = is_array($llmLatest['result'] ?? null) ? $llmLatest['result'] : [];
+        $llmRiskDelta = is_array($llmLatestResult['risk_delta'] ?? null) ? $llmLatestResult['risk_delta'] : [];
+        $llmCorrelations = is_array($llmLatestResult['correlations'] ?? null) ? $llmLatestResult['correlations'] : [];
+        $llmQuickWins = is_array($llmLatestResult['quick_wins'] ?? null) ? $llmLatestResult['quick_wins'] : [];
+        $llmBlindSpots = is_array($llmLatestResult['blind_spots'] ?? null) ? $llmLatestResult['blind_spots'] : [];
+        $llmLatestJson = json_encode($llmLatestResult, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) ?: '{}';
+        $llmScopeLabels = ['local' => $t('Locale'), 'cloud' => $t('Cloud')];
+        $llmJustCached = is_array($llmResult) && !empty($llmResult['cached']);
+        $llmSelectedExternal = false;
+        foreach ($llmProviders as $providerItem) {
+            if ((string)($providerItem['id'] ?? '') === $llmSelectedProvider) {
+                $llmSelectedExternal = !empty($providerItem['requires_external_confirmation']);
+                break;
+            }
+        }
+      ?>
+      <div class="card llm-analysis-card" id="llmAnalysis"
+           data-label-copied="<?= $esc($t('JSON copiato negli appunti.')) ?>"
+           data-label-copy-failed="<?= $esc($t('Copia non riuscita.')) ?>"
+           data-export-filename="nidan-host-<?= $hostId ?>-ai-assessment.json">
+        <div class="section-header-between">
+          <div>
+            <h3 style="margin:0;"><?= $esc($t('Analisi di Rischio LLM')) ?></h3>
+            <p class="muted" style="margin:4px 0 0;">
+              <?= $esc($t('Analisi on-demand del contesto oggettivo del nodo; nessuna chiamata LLM automatica al caricamento pagina.')) ?>
+            </p>
+          </div>
+          <div class="llm-header-badges">
+            <?php if ($llmLatest): ?>
+              <span class="badge <?= !empty($llmLatest['cache_fresh']) ? 'badge-up' : '' ?>">
+                <?= $esc(!empty($llmLatest['cache_fresh']) ? $t('Cache valida') : $t('Risultato salvato')) ?>
+              </span>
+              <?php if ($llmJustCached): ?>
+                <span class="badge badge-up"><?= $esc($t('Cache hit')) ?></span>
+              <?php elseif (is_array($llmResult)): ?>
+                <span class="badge"><?= $esc($t('Nuovo calcolo')) ?></span>
+              <?php endif; ?>
+            <?php endif; ?>
+          </div>
+        </div>
+
+        <?php if (!$llmData): ?>
+          <div class="hdt-empty-state">
+            <p class="muted"><?= $esc($t('Endpoint analisi LLM non disponibile o permessi insufficienti.')) ?></p>
+          </div>
+        <?php else: ?>
+          <div class="llm-context-stats">
+            <div class="hdt-kpi">
+              <div class="hdt-kpi-label"><?= $esc($t('Payload stimato')) ?></div>
+              <div class="hdt-kpi-value tabular-nums"><?= (int)($llmContext['context_chars'] ?? 0) ?> <?= $esc($t('caratteri')) ?> · ~<?= (int)($llmContext['estimated_tokens'] ?? 0) ?> token</div>
+            </div>
+            <div class="hdt-kpi">
+              <div class="hdt-kpi-label"><?= $esc($t('Limite contesto')) ?></div>
+              <div class="hdt-kpi-value tabular-nums"><?= (int)($llmContext['max_context_chars'] ?? 0) ?> <?= $esc($t('caratteri')) ?></div>
+            </div>
+            <div class="hdt-kpi">
+              <div class="hdt-kpi-label"><?= $esc($t('Porte incluse')) ?></div>
+              <div class="hdt-kpi-value tabular-nums"><?= (int)($llmContext['ports_included'] ?? 0) ?>/<?= (int)($llmContext['ports_total'] ?? 0) ?></div>
+            </div>
+            <div class="hdt-kpi">
+              <div class="hdt-kpi-label"><?= $esc($t('CVE incluse')) ?></div>
+              <div class="hdt-kpi-value tabular-nums"><?= (int)($llmContext['cves_included'] ?? 0) ?>/<?= (int)($llmContext['cves_total'] ?? 0) ?></div>
+            </div>
+            <div class="hdt-kpi">
+              <div class="hdt-kpi-label"><?= $esc($t('Pruning')) ?></div>
+              <div class="hdt-kpi-value tabular-nums">tech: <?= (int)($llmContext['tech_tags_omitted'] ?? 0) ?> · banner: <?= (int)($llmContext['banners_truncated'] ?? 0) ?></div>
+            </div>
+          </div>
+
+          <?php if (!$llmEnabled): ?>
+            <div class="hdt-hint hdt-hint-warning">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              <span><?= $esc($t('Analisi LLM disabilitata nella configurazione backend (LLM_ENABLED).')) ?></span>
+            </div>
+          <?php elseif (!$llmAvailableProviders): ?>
+            <div class="hdt-hint hdt-hint-warning">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              <span><?= $esc($t('Nessun provider LLM disponibile: verificare configurazione .env, chiavi API e conferma endpoint esterni.')) ?></span>
+            </div>
+          <?php endif; ?>
+
+          <?php if ($llmLatest): ?>
+            <div class="llm-result">
+              <div class="llm-result-head">
+                <div>
+                  <strong><?= $esc((string)($llmLatest['provider'] ?? '')) ?></strong>
+                  <span class="muted">· <?= $esc((string)($llmLatest['model'] ?? '')) ?> · </span>
+                  <span class="tabular-nums muted"><?= $esc($formatDate($llmLatest['created_at'] ?? null)) ?></span>
+                  <?php if (!empty($llmLatest['prompt_hash'])): ?>
+                    <span class="muted">· hash <code><?= $esc(substr((string)$llmLatest['prompt_hash'], 0, 12)) ?></code></span>
+                  <?php endif; ?>
+                  <?php if (!empty($llmLatest['cache_expires_at'])): ?>
+                    <span class="muted">· <?= $esc($t('valido fino al')) ?> <span class="tabular-nums"><?= $esc($formatDate($llmLatest['cache_expires_at'])) ?></span></span>
+                  <?php endif; ?>
+                </div>
+                <div class="llm-result-actions">
+                  <button type="button" class="btn btn-sm" data-copy-llm><?= $esc($t('Copia JSON')) ?></button>
+                  <button type="button" class="btn btn-sm" data-export-llm><?= $esc($t('Esporta JSON')) ?></button>
+                </div>
+              </div>
+              <div class="llm-result-grid">
+                <div class="llm-result-block">
+                  <h4><?= $esc($t('Variazione rischio')) ?></h4>
+                  <?php $llmDirection = strtolower((string)($llmRiskDelta['direction'] ?? 'unknown')); ?>
+                  <span class="badge <?= in_array($llmDirection, ['increased'], true) ? 'badge-down' : ($llmDirection === 'decreased' ? 'badge-up' : '') ?>">
+                    <?= $esc($llmDirection) ?>
+                  </span>
+                  <?php if (isset($llmRiskDelta['score']) && $llmRiskDelta['score'] !== null): ?>
+                    <span class="tabular-nums muted">score <?= $esc(number_format((float)$llmRiskDelta['score'], 2)) ?></span>
+                  <?php endif; ?>
+                  <p class="llm-block-text"><?= $esc((string)($llmRiskDelta['summary'] ?? '') !== '' ? (string)$llmRiskDelta['summary'] : '—') ?></p>
+                </div>
+                <div class="llm-result-block">
+                  <h4><?= $esc($t('Correlazioni')) ?></h4>
+                  <?php if ($llmCorrelations): ?>
+                    <ul class="llm-list"><?php foreach ($llmCorrelations as $item): ?><li><?= $esc((string)$item) ?></li><?php endforeach; ?></ul>
+                  <?php else: ?><p class="muted">—</p><?php endif; ?>
+                </div>
+                <div class="llm-result-block">
+                  <h4><?= $esc($t('Quick wins')) ?></h4>
+                  <?php if ($llmQuickWins): ?>
+                    <ul class="llm-list"><?php foreach ($llmQuickWins as $item): ?><li><?= $esc((string)$item) ?></li><?php endforeach; ?></ul>
+                  <?php else: ?><p class="muted">—</p><?php endif; ?>
+                </div>
+                <div class="llm-result-block">
+                  <h4><?= $esc($t('Blind spots')) ?></h4>
+                  <?php if ($llmBlindSpots): ?>
+                    <ul class="llm-list"><?php foreach ($llmBlindSpots as $item): ?><li><?= $esc((string)$item) ?></li><?php endforeach; ?></ul>
+                  <?php else: ?><p class="muted">—</p><?php endif; ?>
+                </div>
+              </div>
+              <script type="application/json" id="llmAssessmentJson"><?= $llmLatestJson ?></script>
+            </div>
+          <?php else: ?>
+            <div class="hdt-empty-state">
+              <p class="muted"><?= $esc($t('Nessuna analisi LLM eseguita per questo nodo.')) ?></p>
+            </div>
+          <?php endif; ?>
+
+          <?php if ($canWriteLlm && $llmAvailableProviders): ?>
+            <form method="post" class="llm-form" data-llm-form>
+              <input type="hidden" name="action" value="run_llm_assessment">
+              <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+              <input type="hidden" name="tab" value="vulns">
+              <div class="grid-2">
+                <label><?= $esc($t('Provider / modello')) ?>
+                  <select name="provider" id="llmProviderSelect">
+                    <?php foreach ($llmProviders as $provider): ?>
+                      <?php
+                        $providerId = (string)($provider['id'] ?? '');
+                        $providerAvailable = !empty($provider['available']);
+                        $providerScope = (string)($provider['scope'] ?? 'cloud');
+                        $providerLabel = (string)($provider['label'] ?? $providerId);
+                        $providerModel = (string)($provider['model'] ?? '');
+                        $providerReason = (string)($provider['reason'] ?? '');
+                      ?>
+                      <option value="<?= $esc($providerId) ?>"
+                              data-external="<?= !empty($provider['requires_external_confirmation']) ? '1' : '0' ?>"
+                              <?= $providerId === $llmSelectedProvider ? 'selected' : '' ?>
+                              <?= $providerAvailable ? '' : 'disabled' ?>>
+                        <?= $esc($providerLabel) ?> (<?= $esc($llmScopeLabels[$providerScope] ?? $providerScope) ?>)
+                        <?= $providerModel !== '' ? ' — ' . $esc($providerModel) : '' ?>
+                        <?= !$providerAvailable && $providerReason !== '' ? ' [' . $esc($providerReason) . ']' : '' ?>
+                      </option>
+                    <?php endforeach; ?>
+                  </select>
+                </label>
+                <label class="checkbox-inline llm-refresh-check">
+                  <input type="checkbox" name="refresh" value="1" class="checkbox-auto">
+                  <span><?= $esc($t('Forza nuovo calcolo (ignora cache)')) ?></span>
+                </label>
+              </div>
+              <div id="llmExternalConfirmWrap" <?= $llmSelectedExternal ? '' : 'hidden' ?>>
+                <label class="checkbox-inline">
+                  <input type="checkbox" name="confirm_external" value="1" class="checkbox-auto" id="llmConfirmExternal" <?= $llmSelectedExternal ? 'required' : 'disabled' ?>>
+                  <span><?= $esc($t('Confermo invio contesto a endpoint LLM esterno')) ?></span>
+                </label>
+              </div>
+              <div class="modal-actions llm-form-actions">
+                <button type="submit" class="btn btn-primary"><?= $esc($t('Analizza rischio con LLM')) ?></button>
+              </div>
+            </form>
+          <?php endif; ?>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
+
+    <?php
+      $tlsCertificates = is_array($host['tls_certificates'] ?? null) ? $host['tls_certificates'] : [];
+      $tlsStatusLabels = [
+          'ok' => $t('OK'),
+          'warning' => $t('Attenzione'),
+          'critical' => $t('Critico'),
+          'expired' => $t('Scaduto'),
+          'error' => $t('Errore'),
+      ];
+      $tlsStatusClasses = [
+          'ok' => 'badge-up',
+          'warning' => 'badge-health-warning',
+          'critical' => 'badge-down',
+          'expired' => 'badge-down',
+          'error' => 'badge-down',
+      ];
+    ?>
+    <div class="card tls-certificates-card" id="tlsCertificates">
+      <div class="section-header-between">
+        <div>
+          <h3 style="margin:0;"><?= $esc($t('Certificati TLS / SSL')) ?></h3>
+          <p class="muted" style="margin:4px 0 0;">
+            <?= $esc($t('Ultimi metadati verificati dal worker TLS sugli endpoint HTTPS del nodo.')) ?>
+          </p>
+        </div>
+        <?php if ($tlsCertificates): ?>
+          <span class="badge"><?= count($tlsCertificates) ?> endpoint</span>
+        <?php endif; ?>
+      </div>
+      <?php if (!$tlsCertificates): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessuna verifica TLS registrata per questo nodo.')) ?></p>
+        </div>
+      <?php else: ?>
+        <div class="hdt-table-wrap">
+          <table class="hdt-tls-table">
+            <thead>
+              <tr>
+                <th><?= $esc($t('Stato')) ?></th>
+                <th><?= $esc($t('Endpoint')) ?></th>
+                <th><?= $esc($t('Giorni residui')) ?></th>
+                <th><?= $esc($t('Scadenza')) ?></th>
+                <th><?= $esc($t('Emittente')) ?></th>
+                <th><?= $esc($t('TLS')) ?></th>
+                <th><?= $esc($t('Ultimo check')) ?></th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($tlsCertificates as $cert): ?>
+                <?php
+                  $certStatus = strtolower((string)($cert['status'] ?? 'error'));
+                  $certPort = (int)($cert['port'] ?? 0);
+                  $certSni = (string)($cert['sni_host'] ?? '');
+                  $certDays = $cert['days_remaining'] ?? null;
+                  $certNotAfter = $cert['not_after'] ?? null;
+                  $certIssuer = (string)($cert['issuer_cn'] ?? $cert['subject_cn'] ?? '—');
+                  $certTls = trim((string)($cert['tls_version'] ?? '') . ' ' . (string)($cert['cipher_suite'] ?? ''));
+                  $certFlags = [];
+                  if (!empty($cert['is_self_signed'])) { $certFlags[] = $t('Self-signed'); }
+                  if (isset($cert['is_chain_valid']) && !$cert['is_chain_valid']) { $certFlags[] = $t('Catena non valida'); }
+                  if (isset($cert['is_hostname_match']) && !$cert['is_hostname_match']) { $certFlags[] = $t('Hostname mismatch'); }
+                ?>
+                <tr data-tls-status="<?= $esc($certStatus) ?>">
+                  <td>
+                    <span class="badge <?= $esc($tlsStatusClasses[$certStatus] ?? '') ?>">
+                      <?= $esc($tlsStatusLabels[$certStatus] ?? strtoupper($certStatus)) ?>
+                    </span>
+                    <?php foreach ($certFlags as $flag): ?>
+                      <span class="badge hdt-tls-flag"><?= $esc($flag) ?></span>
+                    <?php endforeach; ?>
+                    <?php if (!empty($cert['last_error'])): ?>
+                      <div class="muted hdt-tls-error"><?= $esc((string)$cert['last_error']) ?></div>
+                    <?php endif; ?>
+                  </td>
+                  <td>
+                    <code>:<?= $certPort ?></code>
+                    <?php if ($certSni !== ''): ?>
+                      <div class="muted"><?= $esc($certSni) ?></div>
+                    <?php endif; ?>
+                  </td>
+                  <td class="tabular-nums">
+                    <?= $certDays !== null ? (int)$certDays : '—' ?>
+                  </td>
+                  <td class="tabular-nums"><?= $esc($formatDate($certNotAfter, '—')) ?></td>
+                  <td>
+                    <?= $esc($certIssuer) ?>
+                    <?php if (!empty($cert['subject_cn']) && (string)$cert['subject_cn'] !== $certIssuer): ?>
+                      <div class="muted">CN: <?= $esc((string)$cert['subject_cn']) ?></div>
+                    <?php endif; ?>
+                  </td>
+                  <td class="muted"><?= $certTls !== '' ? $esc($certTls) : '—' ?></td>
+                  <td class="tabular-nums muted"><?= $esc($formatDate($cert['checked_at'] ?? null, '—')) ?></td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+    </div>
+
     <div class="card">
       <h3><?= $esc($t('Vulnerabilità del Nodo')) ?></h3>
       <div class="hdt-table-wrap">
@@ -1296,6 +1656,7 @@ if ($activityFrom !== '' && $activityTo !== '') {
         $detailFrom = (string)($activityDetail['from'] ?? $activityFrom);
         $detailTo = (string)($activityDetail['to'] ?? $activityTo);
         $detailChecks = is_array($activityDetail['checks'] ?? null) ? $activityDetail['checks'] : [];
+        $detailScanObs = is_array($activityDetail['scan_observations'] ?? null) ? $activityDetail['scan_observations'] : [];
         $detailEvents = is_array($activityDetail['events'] ?? null) ? $activityDetail['events'] : [];
         $detailMaint = is_array($activityDetail['maintenance_windows'] ?? null) ? $activityDetail['maintenance_windows'] : [];
         $detailTruncated = !empty($activityDetail['checks_truncated']);
@@ -1382,6 +1743,44 @@ if ($activityFrom !== '' && $activityTo !== '') {
             <?php if ($detailTruncated): ?>
               <p class="muted"><?= $esc($t('Elenco check troncato: mostra i primi 200 risultati della finestra.')) ?></p>
             <?php endif; ?>
+          <?php endif; ?>
+
+          <?php if ($detailScanObs): ?>
+            <h4 class="hdt-subheading"><?= $esc($t('Scansioni periodiche')) ?> (<?= count($detailScanObs) ?>)</h4>
+            <div class="hdt-table-wrap">
+              <table class="hdt-drilldown-table">
+                <thead>
+                  <tr>
+                    <th><?= $esc($t('Data/Ora')) ?></th>
+                    <th><?= $esc($t('Stato')) ?></th>
+                    <th><?= $esc($t('Porte aperte')) ?></th>
+                    <th><?= $esc($t('Origine')) ?></th>
+                    <th><?= $esc($t('Job')) ?></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <?php foreach ($detailScanObs as $so): ?>
+                    <?php
+                      $soUp = !empty($so['is_up']);
+                      $soOrigin = (string)($so['origin'] ?? '');
+                      $soOriginLabel = match ($soOrigin) {
+                          'scan_observation' => $t('Scansione'),
+                          'scan_event' => $t('Evento scansione'),
+                          'last_scan' => $t('Ultima scansione'),
+                          default => $soOrigin !== '' ? $soOrigin : '—',
+                      };
+                    ?>
+                    <tr>
+                      <td class="tabular-nums"><?= $esc($formatDate($so['observed_at'] ?? null)) ?></td>
+                      <td><span class="badge <?= $soUp ? 'badge-up' : 'badge-down' ?>"><?= $esc($soUp ? $t('UP') : $t('DOWN')) ?></span></td>
+                      <td class="tabular-nums"><?= (int)($so['open_ports_count'] ?? 0) ?></td>
+                      <td class="muted"><?= $esc($soOriginLabel) ?></td>
+                      <td class="tabular-nums"><?= !empty($so['scan_job_id']) ? '#' . (int)$so['scan_job_id'] : '—' ?></td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
           <?php endif; ?>
 
           <h4 class="hdt-subheading"><?= $esc($t('Eventi di rete')) ?> (<?= count($detailEvents) ?>)</h4>

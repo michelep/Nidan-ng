@@ -17,9 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import smtplib
 from datetime import datetime, timezone
-from email.message import EmailMessage
 from typing import Any
 
 import httpx
@@ -28,47 +26,29 @@ from sqlalchemy.orm import Session
 from app.core.events import emit_event
 from app.core.maintenance import maintenance_context
 from app.models.models import ActionLog, NotificationChannel, NotificationHistory
+from app.notifications.mailer import (
+    MailerError,
+    sanitize_mail_error,
+    send_email_smtp,
+    smtp_settings_from_channel_config,
+)
 
 
 def _send_mail(config: dict[str, Any], subject: str, body: str) -> tuple[bool, str | None]:
-    smtp_host = str(config.get("smtp_host") or "").strip()
-    try:
-        smtp_port = int(config.get("smtp_port") or 587)
-    except (TypeError, ValueError):
-        smtp_port = 587
-
     recipients = config.get("to_addresses") or []
     if isinstance(recipients, str):
         recipients = [item.strip() for item in recipients.split(",") if item.strip()]
     recipients = [str(item).strip() for item in recipients if str(item).strip()]
-    from_address = str(config.get("from_address") or config.get("smtp_user") or "").strip()
-
-    if not smtp_host or not from_address or not recipients:
-        return False, "Configurazione mail incompleta (smtp_host, from_address, to_addresses)"
-
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = from_address
-    message["To"] = ", ".join(recipients)
-    message.set_content(body)
-
-    encryption = str(config.get("encryption") or "starttls").strip().lower()
+    if not recipients:
+        return False, "Configurazione mail incompleta (to_addresses)"
     try:
-        if encryption == "ssl":
-            server: smtplib.SMTP = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10)
-        else:
-            server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
-            if encryption == "starttls":
-                server.starttls()
-        with server:
-            username = str(config.get("smtp_user") or "").strip()
-            password = str(config.get("smtp_password") or "")
-            if username:
-                server.login(username, password)
-            server.send_message(message)
+        smtp = smtp_settings_from_channel_config(config)
+        send_email_smtp(recipients, subject, body, smtp=smtp)
         return True, None
+    except MailerError as exc:
+        return False, sanitize_mail_error(exc)
     except Exception as exc:
-        return False, str(exc)[:500]
+        return False, sanitize_mail_error(exc)
 
 
 def _send_telegram(config: dict[str, Any], text: str) -> tuple[bool, str | None]:

@@ -33,6 +33,55 @@ class Settings(BaseSettings):
     REPORT_OUTPUT_DIR: str = ""
 
 
+
+
+    # TLS/SSL certificate monitoring
+    TLS_WARN_DAYS: int = 30
+    TLS_CRIT_DAYS: int = 7
+    TLS_TIMEOUT_SEC: float = 5.0
+    TLS_CA_BUNDLE_PATH: str = ""
+    TLS_HTTPS_PORTS: str = "443,8443,9443,4443,10443"
+    TLS_EXCLUDED_HOST_IDS: str = ""
+    TLS_EXCLUDED_PORTS: str = ""
+    TLS_BATCH_SIZE: int = 100
+
+    # LLM Risk Analysis (configurazione infrastrutturale; nessun segreto in DB/UI/log)
+    LLM_ENABLED: bool = False
+    LLM_PROVIDER: str = "openwebui"
+    LLM_ALLOW_EXTERNAL_ENDPOINTS: bool = False
+    LLM_OPENWEBUI_BASE_URL: str = "http://127.0.0.1:3000/api"
+    LLM_OPENWEBUI_MODEL: str = ""
+    LLM_OPENWEBUI_API_KEY: str = ""
+    LLM_GEMINI_ENDPOINT: str = "https://generativelanguage.googleapis.com/v1beta"
+    LLM_GEMINI_MODEL: str = "gemini-2.0-flash"
+    LLM_GEMINI_API_KEY: str = ""
+    LLM_CLAUDE_ENDPOINT: str = "https://api.anthropic.com/v1/messages"
+    LLM_CLAUDE_MODEL: str = "claude-3-5-sonnet-latest"
+    LLM_CLAUDE_API_KEY: str = ""
+    LLM_TIMEOUT_SECONDS: float = 20.0
+    LLM_CONNECT_TIMEOUT_SECONDS: float = 5.0
+    LLM_MAX_CONTEXT_CHARS: int = 12000
+    LLM_MAX_PORTS: int = 25
+    LLM_MAX_CVES: int = 15
+    LLM_BANNER_SNIPPET_LEN: int = 120
+    LLM_MAX_OUTPUT_TOKENS: int = 800
+    LLM_CACHE_TTL_HOURS: int = 24
+
+    # SMTP globale e digest giornaliero
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_ENCRYPTION: str = "tls"
+    SMTP_AUTH: bool = True
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_ADDRESS: str = ""
+    SMTP_FROM_NAME: str = "Nidan-ng"
+    SMTP_TIMEOUT: float = 10.0
+    SMTP_VERIFY_TLS: bool = True
+    SMTP_LOGO_PATH: str = ""
+    APP_PUBLIC_URL: str = ""
+    DIGEST_TEST_RATE_LIMIT_SECONDS: int = 300
+
     # Data Retention: telemetria, cache, soglie e guardrail backup
     RETENTION_TELEMETRY_CACHE_TTL_SECONDS: int = 120
     RETENTION_TOP_TABLES_LIMIT: int = 10

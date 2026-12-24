@@ -69,8 +69,10 @@ from app.models.models import (
     HostAssignment,
     HostMonitor,
     HostNucleiScan,
+    HostScanObservation,
     HostNote,
     HostTechnology,
+    HostTlsCertificate,
     HostVulnerability,
     MaintenanceWindow,
     MonitorCheck,
@@ -100,6 +102,7 @@ from app.notifications.sender import send_notification
 from app.scanner.banner_sanitizer import banner_payload, sanitize_label
 from app.scanner.fingerprint_diagnostics import analyze_host_ports
 from app.scanner.host_identity import resolve_hostname
+from app.tls.service import serialize_tls_certificate
 from app.scanner.job_timeout import expire_stale_scan_jobs
 from app.scanner.scheduler_worker import compute_next_run as compute_scan_next_run
 from app.scanner.scheduler_worker import is_valid_cron
@@ -2116,6 +2119,11 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
         .order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
         .limit(20)
     ).all()
+    tls_rows = db.scalars(
+        select(HostTlsCertificate)
+        .where(HostTlsCertificate.host_id == host.id)
+        .order_by(HostTlsCertificate.port.asc(), HostTlsCertificate.sni_host.asc())
+    ).all()
     snmp_diagnostics: list[dict[str, Any]] = []
     for diag_row in snmp_diag_rows:
         diag_meta = diag_row.metadata_json
@@ -2198,6 +2206,7 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
             for event in recent_events
         ],
         "snmp_diagnostics": snmp_diagnostics,
+        "tls_certificates": [serialize_tls_certificate(row) for row in tls_rows],
         "ingest": {
             "first_seen_at": host.first_seen_at,
             "last_seen_at": host.last_seen_at,
@@ -4114,6 +4123,91 @@ def _serialize_snmp_diag_meta(row: ActionLog) -> tuple[str, str | None]:
     return status, error
 
 
+
+
+def _collect_host_scan_observations(
+    db: Session,
+    host: Host,
+    range_start: datetime,
+    range_end: datetime,
+    limit: int = 200,
+) -> tuple[str, list[dict[str, Any]]]:
+    rows = db.scalars(
+        select(HostScanObservation)
+        .where(
+            HostScanObservation.host_id == host.id,
+            HostScanObservation.observed_at >= range_start,
+            HostScanObservation.observed_at < range_end,
+        )
+        .order_by(HostScanObservation.observed_at.asc(), HostScanObservation.id.asc())
+        .limit(limit)
+    ).all()
+    if rows:
+        return "scan_observations", [
+            {
+                "observed_at": _to_utc_naive(row.observed_at),
+                "is_up": bool(row.is_up),
+                "open_ports_count": int(row.open_ports_count or 0),
+                "scan_job_id": row.scan_job_id,
+                "reason_code": None if bool(row.is_up) else "scan_no_open_ports",
+                "origin": "scan_observation",
+            }
+            for row in rows
+        ]
+
+    # Legacy fallback for scans performed before host_scan_observations existed:
+    # reconstruct state changes from network events plus the latest scan timestamp.
+    event_rows = db.scalars(
+        select(NetworkChangeEvent)
+        .where(
+            NetworkChangeEvent.host_id == host.id,
+            NetworkChangeEvent.detected_at >= range_start,
+            NetworkChangeEvent.detected_at < range_end,
+            NetworkChangeEvent.event_type.in_(("host_discovered", "host_up", "host_down")),
+        )
+        .order_by(NetworkChangeEvent.detected_at.asc(), NetworkChangeEvent.id.asc())
+        .limit(limit)
+    ).all()
+    observations: list[dict[str, Any]] = []
+    for event in event_rows:
+        event_time = _to_utc_naive(event.detected_at)
+        if event_time is None:
+            continue
+        is_up = str(event.event_type) in ("host_discovered", "host_up")
+        observations.append(
+            {
+                "observed_at": event_time,
+                "is_up": is_up,
+                "open_ports_count": 0,
+                "scan_job_id": event.scan_job_id,
+                "reason_code": None if is_up else "scan_unreachable",
+                "origin": "scan_event",
+            }
+        )
+    last_scan = _to_utc_naive(host.last_scanned_at)
+    if last_scan is not None and range_start <= last_scan < range_end:
+        already = any(abs((item["observed_at"] - last_scan).total_seconds()) < 1 for item in observations)
+        if not already:
+            is_up = str(host.status or "unknown") == "up"
+            observations.append(
+                {
+                    "observed_at": last_scan,
+                    "is_up": is_up,
+                    "open_ports_count": sum(
+                        1 for port in host.ports if str(port.state) == "open"
+                    ),
+                    "scan_job_id": None,
+                    "reason_code": None if is_up else "scan_unreachable",
+                    "origin": "last_scan",
+                }
+            )
+    observations.sort(key=lambda item: item["observed_at"])
+    if observations:
+        source_type = "scan_events" if event_rows else "last_scan"
+        return source_type, observations[:limit]
+    return "none", []
+
+
 @router.get("/hosts/{host_id}/uptime", dependencies=[Depends(require_acl("hosts", "read"))])
 def get_host_uptime(
     host_id: int,
@@ -4172,31 +4266,58 @@ def get_host_uptime(
     ).all()
 
     all_latencies: list[int] = []
-    for checked_at, ok, latency_ms, detail, _monitor_id in check_rows:
-        checked_naive = _to_utc_naive(checked_at)
-        if checked_naive is None:
-            continue
-        index = int((checked_naive - range_start).total_seconds() // bucket_seconds)
-        if index < 0 or index >= bucket_count:
-            continue
-        bucket = buckets[index]
-        bucket["check_count"] += 1
-        if ok:
-            bucket["ok_count"] += 1
-        else:
-            bucket["fail_count"] += 1
-            clean_detail = sanitize_label(str(detail or ""), 140).strip()
-            if clean_detail:
-                reason_counts = bucket["_reason_counts"]
-                reason_counts[clean_detail] = int(reason_counts.get(clean_detail, 0)) + 1
-        if latency_ms is not None:
-            try:
-                latency_value = int(latency_ms)
-            except (TypeError, ValueError):
-                latency_value = None
-            if latency_value is not None and latency_value >= 0:
-                bucket["_latencies"].append(latency_value)
-                all_latencies.append(latency_value)
+    uptime_source = "monitor" if check_rows else "none"
+    scan_source = "none"
+    scan_observations: list[dict[str, Any]] = []
+
+    if check_rows:
+        for checked_at, ok, latency_ms, detail, _monitor_id in check_rows:
+            checked_naive = _to_utc_naive(checked_at)
+            if checked_naive is None:
+                continue
+            index = int((checked_naive - range_start).total_seconds() // bucket_seconds)
+            if index < 0 or index >= bucket_count:
+                continue
+            bucket = buckets[index]
+            bucket["check_count"] += 1
+            if ok:
+                bucket["ok_count"] += 1
+            else:
+                bucket["fail_count"] += 1
+                clean_detail = sanitize_label(str(detail or ""), 140).strip()
+                if clean_detail:
+                    reason_counts = bucket["_reason_counts"]
+                    reason_counts[clean_detail] = int(reason_counts.get(clean_detail, 0)) + 1
+            if latency_ms is not None:
+                try:
+                    latency_value = int(latency_ms)
+                except (TypeError, ValueError):
+                    latency_value = None
+                if latency_value is not None and latency_value >= 0:
+                    bucket["_latencies"].append(latency_value)
+                    all_latencies.append(latency_value)
+    else:
+        scan_source, scan_observations = _collect_host_scan_observations(
+            db, host, range_start, range_end
+        )
+        if scan_observations:
+            uptime_source = "scan"
+            for observation in scan_observations:
+                observed_at = _to_utc_naive(observation.get("observed_at"))
+                if observed_at is None:
+                    continue
+                index = int((observed_at - range_start).total_seconds() // bucket_seconds)
+                if index < 0 or index >= bucket_count:
+                    continue
+                bucket = buckets[index]
+                bucket["check_count"] += 1
+                if bool(observation.get("is_up")):
+                    bucket["ok_count"] += 1
+                else:
+                    bucket["fail_count"] += 1
+                    reason_code = str(observation.get("reason_code") or "scan_unreachable")
+                    reason_counts = bucket["_reason_counts"]
+                    reason_counts[reason_code] = int(reason_counts.get(reason_code, 0)) + 1
 
     snmp_rows = db.scalars(
         select(ActionLog)
@@ -4304,6 +4425,9 @@ def get_host_uptime(
     return {
         "host_id": host.id,
         "window": window,
+        "source": uptime_source,
+        "source_detail": scan_source if uptime_source == "scan" else ("monitor_checks" if uptime_source == "monitor" else "none"),
+        "scan_observations_total": len(scan_observations),
         "generated_at": now_utc.isoformat(),
         "range_start": range_start.isoformat(),
         "range_end": range_end.isoformat(),
@@ -4371,11 +4495,19 @@ def get_host_uptime_detail(
         .order_by(NetworkChangeEvent.detected_at.desc(), NetworkChangeEvent.id.desc())
         .limit(100)
     ).all()
+    scan_source = "none"
+    scan_observations: list[dict[str, Any]] = []
+    if not check_rows:
+        scan_source, scan_observations = _collect_host_scan_observations(
+            db, host, range_start, range_end
+        )
     maintenance_windows = _host_uptime_maintenance_windows(db, host, range_start, range_end)
     return {
         "host_id": host.id,
         "from": range_start.isoformat(),
         "to": range_end.isoformat(),
+        "source": "monitor" if check_rows else ("scan" if scan_observations else "none"),
+        "source_detail": scan_source if not check_rows else "monitor_checks",
         "checks_truncated": truncated,
         "checks": [
             {
@@ -4392,6 +4524,17 @@ def get_host_uptime_detail(
                 "monitor_use_tls": bool(monitor.use_tls),
             }
             for check, monitor in check_rows
+        ],
+        "scan_observations": [
+            {
+                "observed_at": _to_utc_naive(item.get("observed_at")),
+                "is_up": bool(item.get("is_up")),
+                "open_ports_count": int(item.get("open_ports_count") or 0),
+                "scan_job_id": item.get("scan_job_id"),
+                "reason_code": item.get("reason_code"),
+                "origin": item.get("origin"),
+            }
+            for item in scan_observations
         ],
         "events": [
             {

@@ -303,6 +303,92 @@
     });
   }
 
+  function initLlmPanel() {
+    const card = document.getElementById('llmAnalysis');
+    if (!card) return;
+    const providerSelect = document.getElementById('llmProviderSelect');
+    const externalWrap = document.getElementById('llmExternalConfirmWrap');
+    const externalCheck = document.getElementById('llmConfirmExternal');
+    const copiedLabel = card.getAttribute('data-label-copied') || 'Copied';
+    const copyFailedLabel = card.getAttribute('data-label-copy-failed') || 'Copy failed';
+    const exportFilename = card.getAttribute('data-export-filename') || 'ai-assessment.json';
+
+    function syncExternalConfirmation() {
+      if (!providerSelect || !externalWrap || !externalCheck) return;
+      const option = providerSelect.options[providerSelect.selectedIndex];
+      const isExternal = !!(option && option.getAttribute('data-external') === '1');
+      externalWrap.hidden = !isExternal;
+      externalCheck.disabled = !isExternal;
+      externalCheck.required = isExternal;
+      if (!isExternal) externalCheck.checked = false;
+    }
+    if (providerSelect) {
+      providerSelect.addEventListener('change', syncExternalConfirmation);
+      syncExternalConfirmation();
+    }
+
+    function assessmentJson() {
+      const dataEl = document.getElementById('llmAssessmentJson');
+      if (!dataEl) return '';
+      return (dataEl.textContent || '').trim() || '{}';
+    }
+
+    function showButtonLabel(button, text, isError) {
+      if (!button) return;
+      const original = button.getAttribute('data-original-label') || button.textContent || '';
+      button.setAttribute('data-original-label', original);
+      button.textContent = text || original;
+      button.classList.toggle('btn-danger', !!isError);
+      window.setTimeout(function () {
+        button.textContent = original;
+        button.classList.remove('btn-danger');
+      }, 1800);
+    }
+
+    document.querySelectorAll('[data-copy-llm]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        const text = assessmentJson();
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(text)
+            .then(function () { showButtonLabel(button, copiedLabel, false); })
+            .catch(function () { showButtonLabel(button, copyFailedLabel, true); });
+          return;
+        }
+        try {
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.setAttribute('readonly', '');
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(area);
+          showButtonLabel(button, ok ? copiedLabel : copyFailedLabel, !ok);
+        } catch (err) {
+          showButtonLabel(button, copyFailedLabel, true);
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-export-llm]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        const text = assessmentJson();
+        const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = exportFilename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      });
+    });
+  }
+
+  initLlmPanel();
+
   initTabs();
 
   let tagHostsRequest = 0;

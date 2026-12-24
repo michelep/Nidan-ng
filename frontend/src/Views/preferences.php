@@ -8,16 +8,55 @@
 
 declare(strict_types=1);
 
+use Nidan\Auth\SessionAuth;
+use Nidan\I18n\LangTools;
+
 /** @var \Nidan\ApiClient\NidanApiClient $api */
 /** @var array<string, mixed> $myAcl */
 
+$t = static fn(string $text, array $params = []): string => LangTools::t($text, $params);
+$esc = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+$csrfToken = SessionAuth::csrfToken();
 $prefSuccess = null;
 $prefError = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $prefAction = (string)($_POST['pref_action'] ?? '');
 
-    if ($prefAction === 'update_email') {
+    if (in_array($prefAction, ['update_digest', 'test_digest'], true)) {
+        if (!SessionAuth::verifyCsrf((string)($_POST['csrf_token'] ?? ''))) {
+            $prefError = $t('CSRF token non valido. Ricarica la pagina e riprova.');
+        } elseif ($prefAction === 'update_digest') {
+            $res = $api->request('PATCH', 'me/digest', [
+                'enabled' => isset($_POST['digest_enabled']),
+                'delivery_time' => trim((string)($_POST['delivery_time'] ?? '08:00')),
+                'timezone' => trim((string)($_POST['timezone'] ?? 'UTC')),
+                'channel' => (string)($_POST['channel'] ?? 'email'),
+                'min_severity' => (string)($_POST['min_severity'] ?? 'medium'),
+                'only_actionable_unacked' => isset($_POST['only_actionable_unacked']),
+                'include_kev' => isset($_POST['include_kev']),
+                'include_maintenance' => isset($_POST['include_maintenance']),
+                'scope_mode' => (string)($_POST['scope_mode'] ?? 'all'),
+                'skip_if_empty' => isset($_POST['skip_if_empty']),
+            ]);
+            if (!empty($res['ok'])) {
+                $prefSuccess = $t('Preferenze Daily Digest aggiornate.');
+            } else {
+                $prefError = $t('Errore aggiornamento Daily Digest: {error}', [
+                    'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+                ]);
+            }
+        } else {
+            $res = $api->request('POST', 'me/digest/test');
+            if (!empty($res['ok'])) {
+                $prefSuccess = $t('Digest di test inviato.');
+            } else {
+                $prefError = $t('Errore invio digest di test: {error}', [
+                    'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+                ]);
+            }
+        }
+    } elseif ($prefAction === 'update_email') {
         $email = trim((string)($_POST['email'] ?? ''));
 
         if ($email === '') {
@@ -72,6 +111,48 @@ $profileRes = $api->request('GET', 'me/profile');
 $profile = (!empty($profileRes['ok']) && is_array($profileRes['data'])) ? $profileRes['data'] : null;
 $isLocalAccount = ($profile['auth_provider'] ?? 'local') === 'local';
 $currentLanguage = (string)($profile['language'] ?? 'en');
+
+$digestRes = $api->request('GET', 'me/digest');
+$digestData = (!empty($digestRes['ok']) && is_array($digestRes['data'])) ? $digestRes['data'] : [];
+$digestPrefs = is_array($digestData['preferences'] ?? null) ? $digestData['preferences'] : [];
+$digestSmtp = is_array($digestData['smtp'] ?? null) ? $digestData['smtp'] : [];
+$digestLastDelivery = is_array($digestData['last_delivery'] ?? null) ? $digestData['last_delivery'] : null;
+$digestLastTest = is_array($digestData['last_test'] ?? null) ? $digestData['last_test'] : null;
+$digestSmtpConfigured = !empty($digestSmtp['configured']);
+$digestEnabled = !empty($digestPrefs['enabled']);
+$digestDeliveryTime = (string)($digestPrefs['delivery_time'] ?? '08:00');
+$digestTimezone = (string)($digestPrefs['timezone'] ?? 'UTC');
+$digestChannel = (string)($digestPrefs['channel'] ?? 'email');
+$digestMinSeverity = (string)($digestPrefs['min_severity'] ?? 'medium');
+$digestScopeMode = (string)($digestPrefs['scope_mode'] ?? 'all');
+$digestOnlyActionable = !empty($digestPrefs['only_actionable_unacked']);
+$digestIncludeKev = array_key_exists('include_kev', $digestPrefs) ? !empty($digestPrefs['include_kev']) : true;
+$digestIncludeMaintenance = array_key_exists('include_maintenance', $digestPrefs) ? !empty($digestPrefs['include_maintenance']) : true;
+$digestSkipIfEmpty = array_key_exists('skip_if_empty', $digestPrefs) ? !empty($digestPrefs['skip_if_empty']) : true;
+$digestSeverityLabels = [
+    'info' => $t('Info'),
+    'low' => $t('Bassa'),
+    'medium' => $t('Media'),
+    'high' => $t('Alta'),
+    'critical' => $t('Critica'),
+];
+$digestScopeLabels = [
+    'all' => $t('Tutti gli host'),
+    'critical' => $t('Host critici/importanti'),
+    'assigned' => $t('Solo host assegnati'),
+];
+$formatDigestDate = static function ($raw): string {
+    $value = trim((string)($raw ?? ''));
+    if ($value === '') {
+        return '—';
+    }
+    try {
+        $dt = (new DateTimeImmutable($value, new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('UTC'));
+    } catch (Throwable $exc) {
+        return str_replace('T', ' ', $value);
+    }
+    return $dt->format('Y-m-d H:i') . ' UTC';
+};
 ?>
 <?php if ($profile === null): ?>
   <div class="card">
@@ -160,4 +241,139 @@ $currentLanguage = (string)($profile['language'] ?? 'en');
       </form>
     </div>
   </div>
+
+  <div class="card digest-card" id="dailyDigest">
+    <div class="section-header-between">
+      <div>
+        <h3 style="margin:0;"><?= $esc($t('Daily Digest')) ?></h3>
+        <p class="muted" style="margin:4px 0 0;">
+          <?= $esc($t('Riassunto giornaliero opt-in degli eventi significativi, filtrato in base alle tue autorizzazioni e al tuo fuso orario.')) ?>
+        </p>
+      </div>
+      <span class="badge <?= $digestEnabled ? 'badge-up' : '' ?>">
+        <?= $esc($digestEnabled ? $t('Abilitato') : $t('Disabilitato')) ?>
+      </span>
+    </div>
+
+    <?php if (!$digestSmtpConfigured): ?>
+      <div class="alert alert-warn">
+        <?= $esc($t('SMTP non configurato nel backend: l\'invio del digest e del test non è disponibile finché i parametri SMTP non vengono completati nel .env.')) ?>
+        <?php if (!empty($digestSmtp['errors']) && is_array($digestSmtp['errors'])): ?>
+          <span class="muted">(<?= $esc(implode(', ', array_map('strval', $digestSmtp['errors']))) ?>)</span>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
+
+    <form method="post" class="digest-form" autocomplete="off">
+      <input type="hidden" name="pref_action" value="update_digest">
+      <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+      <div class="digest-enable-row">
+        <label class="checkbox-inline">
+          <input type="checkbox" name="digest_enabled" value="1" class="checkbox-auto" <?= $digestEnabled ? 'checked' : '' ?>>
+          <span><?= $esc($t('Abilita Daily Digest')) ?></span>
+        </label>
+        <span class="muted"><?= $esc($t('Disattivato di default: nessuna email viene inviata finché non lo abiliti.')) ?></span>
+      </div>
+      <div class="grid-2">
+        <label><?= $esc($t('Orario di consegna')) ?>
+          <input type="time" name="delivery_time" value="<?= $esc($digestDeliveryTime) ?>" required>
+        </label>
+        <label><?= $esc($t('Fuso orario')) ?>
+          <input type="text" name="timezone" value="<?= $esc($digestTimezone) ?>" list="digestTimezoneList" maxlength="64" required placeholder="UTC / Europe/Rome">
+          <datalist id="digestTimezoneList">
+            <option value="UTC"></option>
+            <option value="Europe/Rome"></option>
+            <option value="Europe/London"></option>
+            <option value="Europe/Berlin"></option>
+            <option value="America/New_York"></option>
+            <option value="Asia/Tokyo"></option>
+          </datalist>
+        </label>
+        <label><?= $esc($t('Canale')) ?>
+          <select name="channel">
+            <option value="email" <?= $digestChannel === 'email' ? 'selected' : '' ?>><?= $esc($t('Email')) ?></option>
+          </select>
+        </label>
+        <label><?= $esc($t('Severità minima')) ?>
+          <select name="min_severity">
+            <?php foreach ($digestSeverityLabels as $sevKey => $sevLabel): ?>
+              <option value="<?= $esc($sevKey) ?>" <?= $digestMinSeverity === $sevKey ? 'selected' : '' ?>><?= $esc($sevLabel) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </label>
+        <label><?= $esc($t('Perimetro')) ?>
+          <select name="scope_mode">
+            <?php foreach ($digestScopeLabels as $scopeKey => $scopeLabel): ?>
+              <option value="<?= $esc($scopeKey) ?>" <?= $digestScopeMode === $scopeKey ? 'selected' : '' ?>><?= $esc($scopeLabel) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </label>
+      </div>
+      <div class="checkbox-wrap digest-checkboxes">
+        <label class="checkbox-inline">
+          <input type="checkbox" name="only_actionable_unacked" value="1" class="checkbox-auto" <?= $digestOnlyActionable ? 'checked' : '' ?>>
+          <span><?= $esc($t('Solo eventi Actionable Unacked')) ?></span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" name="include_kev" value="1" class="checkbox-auto" <?= $digestIncludeKev ? 'checked' : '' ?>>
+          <span><?= $esc($t('Includi esposizioni KEV')) ?></span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" name="include_maintenance" value="1" class="checkbox-auto" <?= $digestIncludeMaintenance ? 'checked' : '' ?>>
+          <span><?= $esc($t('Includi finestre di manutenzione')) ?></span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" name="skip_if_empty" value="1" class="checkbox-auto" <?= $digestSkipIfEmpty ? 'checked' : '' ?>>
+          <span><?= $esc($t('Non inviare se vuoto')) ?></span>
+        </label>
+      </div>
+      <div class="modal-actions digest-actions">
+        <button type="submit" class="btn btn-primary"><?= $esc($t('Salva Daily Digest')) ?></button>
+      </div>
+    </form>
+
+    <div class="digest-test-row">
+      <form method="post" class="inline-form"
+            data-confirm="<?= $esc($t('Inviare un Daily Digest di test al tuo indirizzo email?')) ?>">
+        <input type="hidden" name="pref_action" value="test_digest">
+        <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+        <button type="submit" class="btn" <?= $digestSmtpConfigured ? '' : 'disabled' ?>>
+          <?= $esc($t('Invia digest di test')) ?>
+        </button>
+      </form>
+      <span class="muted"><?= $esc($t('Rate-limited; viene inviato solo se SMTP è configurato.')) ?></span>
+    </div>
+
+    <div class="digest-status-grid">
+      <div>
+        <span class="hdt-kpi-label"><?= $esc($t('Ultima consegna')) ?></span>
+        <?php if (is_array($digestLastDelivery)): ?>
+          <span class="badge <?= ($digestLastDelivery['status'] ?? '') === 'sent' ? 'badge-up' : (($digestLastDelivery['status'] ?? '') === 'failed' ? 'badge-down' : '') ?>">
+            <?= $esc((string)($digestLastDelivery['status'] ?? '')) ?>
+          </span>
+          <span class="tabular-nums muted"><?= $esc((string)($digestLastDelivery['digest_date'] ?? '')) ?></span>
+          <?php if (!empty($digestLastDelivery['error_message'])): ?>
+            <div class="muted digest-error-text"><?= $esc((string)$digestLastDelivery['error_message']) ?></div>
+          <?php endif; ?>
+        <?php else: ?>
+          <span class="muted">—</span>
+        <?php endif; ?>
+      </div>
+      <div>
+        <span class="hdt-kpi-label"><?= $esc($t('Ultimo test')) ?></span>
+        <?php if (is_array($digestLastTest)): ?>
+          <span class="badge <?= ($digestLastTest['status'] ?? '') === 'sent' ? 'badge-up' : 'badge-down' ?>">
+            <?= $esc((string)($digestLastTest['status'] ?? '')) ?>
+          </span>
+          <span class="tabular-nums muted"><?= $esc($formatDigestDate($digestLastTest['created_at'] ?? null)) ?></span>
+          <?php if (!empty($digestLastTest['error'])): ?>
+            <div class="muted digest-error-text"><?= $esc((string)$digestLastTest['error']) ?></div>
+          <?php endif; ?>
+        <?php else: ?>
+          <span class="muted">—</span>
+        <?php endif; ?>
+      </div>
+    </div>
+  </div>
 <?php endif; ?>
+<script src="/js/preferences.js" defer></script>
