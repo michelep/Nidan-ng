@@ -36,6 +36,7 @@ ACL_FEATURES: dict[str, str] = {
     "users": "Gestione Utenti, Gruppi & ACL",
     "retention": "Data Retention & System Health",
     "llm": "LLM Risk Analysis",
+    "updates": "System Updates",
 }
 
 
@@ -157,3 +158,12 @@ def require_acl(feature: str, access: Literal["read", "write"] = "read"):
         return current_user
 
     return _dependency
+
+
+def require_admin(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    if not is_user_admin(db, current_user):
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    return current_user

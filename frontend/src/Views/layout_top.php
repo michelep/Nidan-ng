@@ -43,7 +43,7 @@ $navItemDefs = [
     'reports' => ['label' => 'Report Esecutivi', 'feature' => 'reports', 'icon' => 'fa-file-pdf'],
     'webhooks' => ['label' => 'Webhook', 'feature' => 'webhooks', 'icon' => 'fa-plug'],
     'notifications' => ['label' => 'Notifiche', 'feature' => 'notifications', 'icon' => 'fa-bell'],
-    'system_health' => ['label' => 'System Health', 'feature' => 'retention', 'icon' => 'fa-clock-rotate-left'],
+    'system_health' => ['label' => 'System Health', 'feature' => 'retention', 'features' => ['retention', 'updates'], 'icon' => 'fa-clock-rotate-left'],
     'logs' => ['label' => 'Logs', 'feature' => 'logs', 'icon' => 'fa-file-lines'],
     'users_acl' => ['label' => 'Utenti, Gruppi & ACL', 'feature' => 'users', 'icon' => 'fa-users-gear'],
     'backup' => ['label' => 'Import / Export', 'feature' => '__admin__', 'icon' => 'fa-box-archive'],
@@ -81,7 +81,15 @@ $canAccessNavItem = static function (array $definition) use ($canReadFeature, $i
     if ($feature === '__admin__') {
         return $isAdmin;
     }
-    return $canReadFeature($feature);
+    if ($canReadFeature($feature)) {
+        return true;
+    }
+    foreach ((array)($definition['features'] ?? []) as $alternativeFeature) {
+        if (is_string($alternativeFeature) && $alternativeFeature !== '' && $canReadFeature($alternativeFeature)) {
+            return true;
+        }
+    }
+    return false;
 };
 
 $navGroups = [];

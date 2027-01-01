@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     APP_NAME: str = "Nidan-ng"
-    APP_VERSION: str = "0.0.5"
+    APP_VERSION: str = "0.0.6"
     APP_AUTHOR: str = 'Michele "o-zone@zerozone.it" Pinassi'
     APP_WEBSITE: str = "https://www.zerozone.it"
     APP_LICENSE: str = "GNU General Public License v3.0 (GPL-3.0)"
@@ -35,6 +35,45 @@ class Settings(BaseSettings):
 
 
 
+    # Logging applicativo (journald/stderr + file rotante opzionale in LOG_DIR)
+    LOG_LEVEL: str = "INFO"
+    LOG_ENABLE_FILE: bool = False
+    LOG_FILE_NAME: str = "nidan-backend.log"
+    LOG_ROTATE_MAX_BYTES: int = 20000000
+    LOG_ROTATE_BACKUP_COUNT: int = 5
+
+    # Database connection pool e timeout
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_TIMEOUT: int = 30
+    DB_POOL_RECYCLE_SECONDS: int = 1800
+    DB_CONNECT_TIMEOUT_SECONDS: int = 10
+
+    # Monitoring reliability: lease, concorrenza, failover agent
+    MONITOR_POLL_SECONDS: int = 10
+    MONITOR_BATCH_SIZE: int = 200
+    MONITOR_MAX_CONCURRENCY: int = 16
+    MONITOR_LEASE_SECONDS: int = 120
+    MONITOR_RETRY_SECONDS: int = 15
+    MONITOR_AGENT_POLL_LIMIT: int = 100
+    MONITOR_AGENT_OFFLINE_SECONDS: int = 90
+    MONITOR_AGENT_OVERDUE_SECONDS: int = 120
+    MONITOR_AGENT_FAILOVER_ENABLED: bool = True
+    MONITOR_AGENT_FAILOVER_ALERT_ENABLED: bool = True
+
+    # Webhook e notifiche: code bounded, timeout e retry espliciti
+    WEBHOOK_QUEUE_MAXSIZE: int = 500
+    WEBHOOK_WORKERS: int = 4
+    WEBHOOK_TIMEOUT_SECONDS: float = 5.0
+    WEBHOOK_MAX_RETRIES: int = 1
+    WEBHOOK_RETRY_BACKOFF_SECONDS: float = 1.0
+    NOTIFICATION_QUEUE_MAXSIZE: int = 200
+    NOTIFICATION_WORKERS: int = 2
+    NOTIFICATION_HTTP_TIMEOUT_SECONDS: float = 10.0
+
+    # Feed sync: batch commit enrichment host
+    FEED_SYNC_HOST_BATCH_SIZE: int = 200
+
     # TLS/SSL certificate monitoring
     TLS_WARN_DAYS: int = 30
     TLS_CRIT_DAYS: int = 7
@@ -44,6 +83,15 @@ class Settings(BaseSettings):
     TLS_EXCLUDED_HOST_IDS: str = ""
     TLS_EXCLUDED_PORTS: str = ""
     TLS_BATCH_SIZE: int = 100
+
+
+    # GitHub update check (solo worker CLI; nessuna chiamata GitHub al login/web)
+    UPDATE_CHECK_ENABLED: bool = True
+    UPDATE_CHECK_REPO: str = "michelep/Nidan-ng"
+    UPDATE_CHECK_CHANNEL: str = "stable"
+    UPDATE_CHECK_TTL_HOURS: int = 24
+    UPDATE_CHECK_TIMEOUT_SEC: float = 5.0
+    GITHUB_TOKEN: str = ""
 
     # LLM Risk Analysis (configurazione infrastrutturale; nessun segreto in DB/UI/log)
     LLM_ENABLED: bool = False

@@ -25,8 +25,12 @@ $canReadRetention = $isAdmin
     || !empty($perms['retention']['read'])
     || !empty($perms['retention']['write']);
 $canWriteRetention = $isAdmin || !empty($perms['retention']['write']);
+$canReadUpdates = $isAdmin
+    || !empty($perms['updates']['read'])
+    || !empty($perms['updates']['write']);
+$canWriteUpdates = $isAdmin || !empty($perms['updates']['write']);
 
-if (!$canReadRetention) {
+if (!$canReadRetention && !$canReadUpdates) {
     echo '<div class="card"><div class="alert alert-err" role="alert">Unauthorized</div></div>';
     return;
 }
@@ -117,6 +121,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
     if (!$csrfValid) {
         $flashError = $t('CSRF token non valido. Ricarica la pagina e riprova.');
+    } elseif ($action === 'run_update_check') {
+        if (!$canWriteUpdates) {
+            $flashError = $t('Non hai i permessi per avviare il controllo aggiornamenti.');
+        } else {
+            $res = $api->request('POST', 'system/update/check');
+            if (!empty($res['ok'])) {
+                $flashSuccess = $t('Controllo aggiornamenti richiesto in background. Ricarica tra qualche secondo per vedere l\'esito.');
+            } else {
+                $flashError = $t('Errore avvio controllo aggiornamenti: {error}', [
+                    'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+                ]);
+            }
+        }
     } elseif (!$canWriteRetention) {
         $flashError = $t('Non hai i permessi di scrittura sulla Data Retention.');
     } elseif ($action === 'update_policy') {
@@ -180,12 +197,28 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     }
 }
 
-$policiesRes = $api->request('GET', 'retention/policies');
-$policies = (!empty($policiesRes['ok']) && is_array($policiesRes['data'])) ? $policiesRes['data'] : [];
-$runsRes = $api->request('GET', 'retention/runs?limit=20');
-$runs = (!empty($runsRes['ok']) && is_array($runsRes['data'])) ? $runsRes['data'] : [];
-$telemetryRes = $api->request('GET', 'retention/telemetry');
-$telemetry = (!empty($telemetryRes['ok']) && is_array($telemetryRes['data'])) ? $telemetryRes['data'] : [];
+$policies = [];
+$runs = [];
+$telemetry = [];
+if ($canReadRetention) {
+    $policiesRes = $api->request('GET', 'retention/policies');
+    $policies = (!empty($policiesRes['ok']) && is_array($policiesRes['data'])) ? $policiesRes['data'] : [];
+    $runsRes = $api->request('GET', 'retention/runs?limit=20');
+    $runs = (!empty($runsRes['ok']) && is_array($runsRes['data'])) ? $runsRes['data'] : [];
+    $telemetryRes = $api->request('GET', 'retention/telemetry');
+    $telemetry = (!empty($telemetryRes['ok']) && is_array($telemetryRes['data'])) ? $telemetryRes['data'] : [];
+    $workersRes = $api->request('GET', 'retention/worker-heartbeats');
+    $workerHeartbeats = (!empty($workersRes['ok']) && is_array($workersRes['data']['items'] ?? null))
+        ? $workersRes['data']['items']
+        : [];
+} else {
+    $workerHeartbeats = [];
+}
+$updateStatus = [];
+if ($canReadUpdates) {
+    $updateRes = $api->request('GET', 'system/update');
+    $updateStatus = (!empty($updateRes['ok']) && is_array($updateRes['data'])) ? $updateRes['data'] : [];
+}
 $dbTelemetry = is_array($telemetry['database'] ?? null) ? $telemetry['database'] : [];
 $diskTelemetry = is_array($telemetry['disk'] ?? null) ? $telemetry['disk'] : [];
 $overallTelemetryStatus = strtolower((string)($telemetry['overall_status'] ?? 'unknown'));
@@ -208,10 +241,10 @@ $telemetryCache = is_array($telemetry['cache'] ?? null) ? $telemetry['cache'] : 
       <div>
         <h2 style="margin:0;"><?= $esc($t('System Health')) ?></h2>
         <p class="muted" style="margin:4px 0 0;">
-          <?= $esc($t('Area amministrativa per la configurazione della retention dati e il controllo delle esecuzioni batch.')) ?>
+          <?= $esc($t('Area amministrativa per la salute del sistema, la retention dati e il controllo degli aggiornamenti.')) ?>
         </p>
       </div>
-      <?php if ($canWriteRetention && $policies): ?>
+      <?php if ($canReadRetention && $canWriteRetention && $policies): ?>
         <div class="toolbar-row" style="margin:0;">
           <form method="post" class="inline-form">
             <input type="hidden" name="action" value="dry_run">
@@ -227,6 +260,190 @@ $telemetryCache = is_array($telemetry['cache'] ?? null) ? $telemetry['cache'] : 
         </div>
       <?php endif; ?>
     </div>
+  </div>
+
+
+  <?php if ($canReadUpdates): ?>
+    <?php
+      $uEnabled = !empty($updateStatus['enabled']);
+      $uStatus = strtolower((string)($updateStatus['status'] ?? 'unknown'));
+      $uStatusLabel = match ($uStatus) {
+          'ok' => $t('OK'),
+          'error' => $t('In errore'),
+          default => $t('Sconosciuto'),
+      };
+      $uStatusBadge = match ($uStatus) {
+          'ok' => 'badge-up',
+          'error' => 'badge-down',
+          default => 'badge-health-unknown',
+      };
+      $uCurrent = ltrim((string)($updateStatus['current_version'] ?? ''), 'vV');
+      $uLatest = ltrim((string)($updateStatus['latest_version'] ?? ''), 'vV');
+      $uAvailable = !empty($updateStatus['update_available']);
+      $uDismissed = !empty($updateStatus['dismissed']);
+      $uStale = !empty($updateStatus['is_stale']);
+      $uReleaseUrl = (string)($updateStatus['release_url'] ?? '');
+      if (!str_starts_with($uReleaseUrl, 'https://github.com/')) {
+          $uReleaseUrl = '';
+      }
+      $uCheckedAt = $updateStatus['checked_at'] ?? null;
+    ?>
+    <div class="card system-update-card" id="systemUpdateStatus">
+      <div class="section-header-between">
+        <div>
+          <h3 style="margin:0;"><?= $esc($t('Controllo aggiornamenti di sistema')) ?></h3>
+          <p class="muted" style="margin:4px 0 0;">
+            <?= $esc($t('Verifica versioni disponibili su GitHub tramite cache del worker CLI; nessuna chiamata esterna avviene dalle pagine web.')) ?>
+          </p>
+        </div>
+        <div class="toolbar-row" style="margin:0;">
+          <span class="badge <?= $esc($uStatusBadge) ?>"><?= $esc($uStatusLabel) ?></span>
+          <?php if ($uEnabled && $canWriteUpdates): ?>
+            <form method="post" class="inline-form">
+              <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+              <button type="submit" name="action" value="run_update_check" class="btn btn-sm btn-primary">
+                <?= $esc($t('Controlla ora')) ?>
+              </button>
+            </form>
+          <?php endif; ?>
+        </div>
+      </div>
+
+      <?php if (!$uEnabled): ?>
+        <p class="muted"><?= $esc($t('Controllo aggiornamenti disabilitato dalla configurazione.')) ?></p>
+      <?php elseif (!$updateStatus): ?>
+        <p class="muted"><?= $esc($t('Stato aggiornamenti non disponibile.')) ?></p>
+      <?php else: ?>
+        <div class="update-status-grid">
+          <div class="update-status-item">
+            <span class="muted"><?= $esc($t('Versione corrente')) ?></span>
+            <strong class="tabular-nums">v<?= $esc($uCurrent) ?></strong>
+          </div>
+          <div class="update-status-item">
+            <span class="muted"><?= $esc($t('Ultima versione')) ?></span>
+            <strong class="tabular-nums"><?= $uLatest !== '' ? 'v' . $esc($uLatest) : '—' ?></strong>
+          </div>
+          <div class="update-status-item">
+            <span class="muted"><?= $esc($t('Ultimo controllo')) ?></span>
+            <span class="tabular-nums"><?= $esc($formatDate($uCheckedAt, $t('Mai eseguito'))) ?></span>
+          </div>
+          <div class="update-status-item">
+            <span class="muted"><?= $esc($t('Repository')) ?></span>
+            <span><?= $esc((string)($updateStatus['repo'] ?? '')) ?> · <?= $esc((string)($updateStatus['channel'] ?? '')) ?></span>
+          </div>
+        </div>
+
+        <div class="update-status-result">
+          <?php if ($uAvailable): ?>
+            <span class="badge badge-up"><?= $esc($t('Aggiornamento disponibile')) ?></span>
+            <span class="muted"><?= $esc($t('Notifica mostrata al prossimo login finché non viene ignorata.')) ?></span>
+            <?php if ($uDismissed): ?>
+              <span class="muted">· <?= $esc($t('Notifica archiviata per questa versione.')) ?></span>
+            <?php endif; ?>
+          <?php elseif ($uStatus === 'ok'): ?>
+            <span class="badge badge-up"><?= $esc($t('Nessun aggiornamento disponibile')) ?></span>
+          <?php endif; ?>
+          <?php if ($uStale): ?>
+            <span class="badge badge-health-warning"><?= $esc($t('Cache scaduta')) ?></span>
+          <?php endif; ?>
+          <?php if ($uReleaseUrl !== ''): ?>
+            <a href="<?= $esc($uReleaseUrl) ?>" target="_blank" rel="noopener noreferrer">
+              <?= $esc($t('Apri release su GitHub')) ?>
+            </a>
+          <?php endif; ?>
+        </div>
+        <?php if (!empty($updateStatus['last_error'])): ?>
+          <p class="alert alert-err" style="margin-top:10px;"><?= $esc((string)$updateStatus['last_error']) ?></p>
+        <?php endif; ?>
+        <div class="muted update-status-meta tabular-nums">
+          <?= $esc($t('TTL cache')) ?>: <?= (int)($updateStatus['ttl_hours'] ?? 0) ?> h
+          · <?= $esc($t('Notifica utente')) ?>: <?= $uDismissed ? $esc($t('Archiviata')) : $esc($t('Mostrata')) ?>
+        </div>
+      <?php endif; ?>
+    </div>
+  <?php endif; ?>
+
+    <?php if ($canReadRetention): ?>
+  <?php
+    $workerStateLabels = [
+        'ok' => $t('OK'),
+        'error' => $t('In errore'),
+        'stale' => $t('Non aggiornato'),
+        'missing' => $t('Mancante'),
+    ];
+    $workerStateClasses = [
+        'ok' => 'badge-up',
+        'error' => 'badge-health-warning',
+        'stale' => 'badge-down',
+        'missing' => 'badge-down',
+    ];
+  ?>
+  <div class="card retention-workers-card" id="workerHeartbeats">
+    <div class="section-header-between">
+      <div>
+        <h3 style="margin:0;"><?= $esc($t('Worker Heartbeat')) ?></h3>
+        <p class="muted" style="margin:4px 0 0;">
+          <?= $esc($t('Stato dei loop background: heartbeat, ultima esecuzione, errori e staleness.')) ?>
+        </p>
+      </div>
+      <span class="badge"><?= count($workerHeartbeats) ?> worker</span>
+    </div>
+    <?php if (!$workerHeartbeats): ?>
+      <div class="hdt-empty-state">
+        <p class="muted"><?= $esc($t('Nessun heartbeat worker registrato.')) ?></p>
+      </div>
+    <?php else: ?>
+      <div class="retention-table-wrap">
+        <table class="retention-runs-table worker-heartbeat-table">
+          <thead>
+            <tr>
+              <th><?= $esc($t('Worker')) ?></th>
+              <th><?= $esc($t('Stato')) ?></th>
+              <th><?= $esc($t('Ultima esecuzione')) ?></th>
+              <th><?= $esc($t('Ultimo OK')) ?></th>
+              <th><?= $esc($t('Durata')) ?></th>
+              <th><?= $esc($t('Processati')) ?></th>
+              <th><?= $esc($t('Errore')) ?></th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($workerHeartbeats as $wh): ?>
+              <?php
+                $whState = strtolower((string)($wh['state'] ?? 'missing'));
+                if (!isset($workerStateLabels[$whState])) {
+                    $whState = 'missing';
+                }
+                $whStaleAfter = (int)($wh['stale_after_seconds'] ?? 0);
+                $whError = trim((string)($wh['last_error'] ?? ''));
+              ?>
+              <tr data-worker-name="<?= $esc((string)($wh['worker_name'] ?? '')) ?>" data-worker-state="<?= $esc($whState) ?>">
+                <td>
+                  <strong><?= $esc((string)($wh['worker_name'] ?? '—')) ?></strong>
+                  <?php if (!empty($wh['pid'])): ?>
+                    <span class="muted tabular-nums">pid <?= (int)$wh['pid'] ?></span>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <span class="badge <?= $esc($workerStateClasses[$whState] ?? '') ?>">
+                    <?= $esc($workerStateLabels[$whState] ?? $whState) ?>
+                  </span>
+                  <?php if ($whStaleAfter > 0): ?>
+                    <span class="muted tabular-nums">≤ <?= $whStaleAfter ?>s</span>
+                  <?php endif; ?>
+                </td>
+                <td class="tabular-nums"><?= $esc($formatDate($wh['last_run_at'] ?? null, '—')) ?></td>
+                <td class="tabular-nums"><?= $esc($formatDate($wh['last_ok_at'] ?? null, '—')) ?></td>
+                <td class="tabular-nums"><?= $esc($formatDuration($wh['duration_ms'] ?? null)) ?></td>
+                <td class="tabular-nums"><?= (int)($wh['processed_count'] ?? 0) ?></td>
+                <td class="muted worker-heartbeat-error" title="<?= $esc($whError) ?>">
+                  <?= $esc($whError !== '' ? mb_strimwidth($whError, 0, 120, '…', 'UTF-8') : '—') ?>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
   </div>
 
   <div class="card retention-telemetry-card" id="retentionTelemetry">
@@ -680,5 +897,6 @@ $telemetryCache = is_array($telemetry['cache'] ?? null) ? $telemetry['cache'] : 
       </div>
     <?php endif; ?>
   </div>
+  <?php endif; ?>
 </div>
 <script src="/js/system_health.js" defer></script>

@@ -5,6 +5,16 @@ All notable changes to **Nidan-ng** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.6] - 2026-12-24
+
+- Added lightweight host uptime fallback based on periodic scan observations/events when active monitoring checks are unavailable, with drill-down scan history.
+- Added Network / Rete column (sortable and searchable) to Network Events page.
+- Added GitHub release update notifications: CLI-only cached worker with TTL/ETag/fallback, `updates` ACL, one-shot login popup with per-user dismiss, System Health status/check-now card and deduplicated admin Daily Digest notice (migration `0024`).
+- Added DHCP-aware host fingerprinting and IP reconciliation: strong/medium/weak signals, stable `host_id` IP moves with audit log and IP history, Admin-reviewed merge/reject candidates (never silent ambiguous merges), same-IP MAC/certificate swap flags, Node detail identity card/DHCP moved badge and optional Daily Digest swap notices (migration `0025`).
+- Added technology normalization and CVE/KEV feed matching: `tech_aliases` regex/alias -> canonical `tech_key` + CPE, normalized `host_technologies` fields (`port`, `proto`, `tech_key`, `version_norm`, `distro_tag`, `confidence`, `last_seen`), per-host/port `host_cve_matches` with backport `needs_review` and suspicious fingerprint `unverified` states, normalized Technology filter in Intel feeds and per-port CVE/KEV badges in Node detail (migration `0026`).
+- Added MAC address search in Network Nodes: normalized `mac_norm` columns/indexes on `hosts`/`host_fingerprints`, `host_mac_history` for current/historical MAC matching (with swap-log fallback), exact and OUI prefix queries without leading-wildcard LIKE, IP/hostname/tag/MAC client/server search, `tabular-nums` MAC column and Historical MAC/Randomized indicators (migration `0027`).
+- Hardened monitoring reliability: `worker_heartbeats` and supervised/restarted background loops, lease-based atomic monitor claims with stale recovery and drift-minimizing scheduling, configurable batch/concurrency and composite due indexes, agent failover with alerts, idempotent agent results with lease tokens, bounded webhook/notification dispatch, batched feed-sync enrichment, structured logging with optional rotating file/logrotate, DB pool/connect timeouts and `workers/monitor_worker.py --dry-run` (migration `0028`). Also fixed Python 3.10 `asyncio.TimeoutError` handling in background loops.
+
 ## [0.0.5] - 2026-12-24
 
 - Host detail cockpit redesign with operational header, KPI strip, Overview/Security & Vulns/Activity & Changes/Diagnostics tabs, Forget node and 24h/48h uptime widget with drill-down.
@@ -74,6 +84,7 @@ Prima release pubblica di Nidan-ng.
 - Password hashate con Argon2; token agente salvati solo come hash; JWT firmato; firma HMAC opzionale per i webhook.
 - Nessuna credenziale o file `.env` versionato; virtualenv e dipendenze escluse dal repository tramite `.gitignore`.
 
+[0.0.6]: https://www.zerozone.it
 [0.0.5]: https://www.zerozone.it
 [0.0.4]: https://www.zerozone.it
 [0.0.3]: https://www.zerozone.it

@@ -27,6 +27,7 @@ $canWriteScans = !empty($perms['networks']['write']) || $isAdmin;
 $canWriteMaintenance = !empty($perms['maintenance']['write']) || $isAdmin;
 $canReadLlm = $isAdmin || !empty($perms['llm']['read']) || !empty($perms['llm']['write']);
 $canWriteLlm = $isAdmin || !empty($perms['llm']['write']);
+$canReadIntel = $isAdmin || !empty($perms['intel']['read']) || !empty($perms['intel']['write']);
 $llmResult = null;
 
 $criticalityLabels = [
@@ -366,6 +367,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $hostId > 0) {
                 ]);
             }
         }
+    } elseif ($action === 'merge_identity_candidate') {
+        if (!$isAdmin) {
+            $flashError = $t('Solo gli amministratori possono unire o rifiutare i candidati identità.');
+        } else {
+            $candidateId = (int)($_POST['candidate_id'] ?? 0);
+            if ($candidateId <= 0) {
+                $flashError = $t('Candidato identità non valido.');
+            } else {
+                $res = $api->request('POST', "hosts/identity/candidates/{$candidateId}/merge");
+                if (!empty($res['ok'])) {
+                    $targetHostId = (int)($res['data']['target_host_id'] ?? 0);
+                    if ($targetHostId > 0 && $targetHostId !== $hostId) {
+                        header('Location: ?page=host_detail&id=' . $targetHostId . '&tab=overview&identity_resolved=merged');
+                        exit;
+                    }
+                    $flashSuccess = $t('Candidato identità unito nel nodo.');
+                } else {
+                    $flashError = $t('Errore unione candidato identità: {error}', [
+                        'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+                    ]);
+                }
+            }
+        }
+    } elseif ($action === 'reject_identity_candidate') {
+        if (!$isAdmin) {
+            $flashError = $t('Solo gli amministratori possono unire o rifiutare i candidati identità.');
+        } else {
+            $candidateId = (int)($_POST['candidate_id'] ?? 0);
+            if ($candidateId <= 0) {
+                $flashError = $t('Candidato identità non valido.');
+            } else {
+                $res = $api->request('POST', "hosts/identity/candidates/{$candidateId}/reject");
+                if (!empty($res['ok'])) {
+                    $flashSuccess = $t('Candidato identità rifiutato.');
+                } else {
+                    $flashError = $t('Errore rifiuto candidato identità: {error}', [
+                        'error' => (string)($res['error'] ?? $t('errore sconosciuto')),
+                    ]);
+                }
+            }
+        }
     } elseif ($action === 'update_vuln_status') {
         if (!$canWriteVulns) {
             $flashError = 'Non hai i permessi di scrittura sulle Vulnerabilità.';
@@ -538,6 +580,25 @@ if ($canReadLlm) {
     $fingerprintValue = trim((string)($host['fingerprint'] ?? ''));
     $fingerprintDuplicated = $macValue !== '' && $fingerprintValue !== ''
         && strcasecmp(str_replace([':', '-'], '', $macValue), str_replace([':', '-'], '', $fingerprintValue)) === 0;
+    $identityFp = is_array($host['identity'] ?? null) ? $host['identity'] : [];
+    $hostIpHistory = is_array($host['ip_history'] ?? null) ? $host['ip_history'] : [];
+    $hostIdentityCandidates = is_array($host['identity_candidates'] ?? null) ? $host['identity_candidates'] : [];
+    $hostIdentitySwaps = is_array($host['identity_swaps'] ?? null) ? $host['identity_swaps'] : [];
+    $dhcpMoved = !empty($host['dhcp_moved']);
+    $identityMac = trim((string)($identityFp['mac'] ?? $macValue));
+    $identityMacRandomized = !empty($identityFp['is_mac_randomized']);
+    $movedOldIps = [];
+    foreach ($hostIpHistory as $ihItem) {
+        if (empty($ihItem['is_current'])) {
+            $oldIpText = trim((string)($ihItem['ip'] ?? ''));
+            if ($oldIpText !== '') {
+                $movedOldIps[] = $oldIpText;
+            }
+        }
+    }
+    $dhcpMovedTitle = $movedOldIps
+        ? $t('IP precedenti: {ips}', ['ips' => implode(', ', $movedOldIps)])
+        : $t('DHCP moved');
     $tabUrl = static function (string $tab) use ($hostId, $uptimeWindow): string {
         return '?page=host_detail&id=' . $hostId . '&tab=' . $tab . '&uptime_window=' . rawurlencode($uptimeWindow) . '#' . $tab;
     };
@@ -565,6 +626,11 @@ if ($canReadLlm) {
         </h2>
         <div class="hdt-badges">
           <span class="badge <?= $esc($hostStatusClass) ?>"><?= $esc($hostStatusLabel) ?></span>
+          <?php if ($dhcpMoved): ?>
+            <span class="badge badge-dhcp-moved tabular-nums" title="<?= $esc($dhcpMovedTitle) ?>">
+              DHCP moved
+            </span>
+          <?php endif; ?>
           <?php if ($hostInMaintenance): ?>
             <span class="badge badge-maintenance">
               <i class="fa-solid fa-wrench" aria-hidden="true"></i>
@@ -642,6 +708,9 @@ if ($canReadLlm) {
     <div class="hdt-identity-meta">
       <span title="<?= $esc($t('Fingerprint completo') . ': ' . ($fingerprintValue !== '' ? $fingerprintValue : '—')) ?>">
         MAC: <code><?= $esc($macValue !== '' ? $macValue : '—') ?></code>
+        <?php if ($identityMacRandomized): ?>
+          <span class="badge hdt-mac-random"><?= $esc($t('MAC randomizzato')) ?></span>
+        <?php endif; ?>
       </span>
       <?php if ($fingerprintValue !== '' && !$fingerprintDuplicated): ?>
         <span><?= $esc($t('Fingerprint')) ?>: <code title="<?= $esc($fingerprintValue) ?>"><?= $esc(mb_strimwidth($fingerprintValue, 0, 48, '…', 'UTF-8')) ?></code></span>
@@ -864,6 +933,199 @@ if ($canReadLlm) {
       <?php endif; ?>
     </div>
 
+    <div class="card hdt-identity-card" id="identity">
+      <div class="section-header-between">
+        <div>
+          <h3 style="margin:0;"><?= $esc($t('Identità di rete / DHCP')) ?></h3>
+          <p class="muted" style="margin:4px 0 0;">
+            <?= $esc($t('Segnali forti, medi e deboli di fingerprint, storico IP e candidati di unione da revisionare.')) ?>
+          </p>
+        </div>
+        <div class="hdt-identity-badges">
+          <?php if ($dhcpMoved): ?>
+            <span class="badge badge-dhcp-moved tabular-nums" title="<?= $esc($dhcpMovedTitle) ?>">DHCP moved</span>
+          <?php endif; ?>
+          <?php if ($identityMacRandomized): ?>
+            <span class="badge hdt-mac-random"><?= $esc($t('MAC randomizzato')) ?></span>
+          <?php endif; ?>
+          <?php if (isset($identityFp['fp_hash']) && $identityFp['fp_hash']): ?>
+            <span class="badge"><?= $esc($t('Fingerprint / Identità')) ?></span>
+          <?php endif; ?>
+        </div>
+      </div>
+
+      <div class="identity-fp-grid">
+        <div class="identity-fp-item">
+          <span class="muted">MAC</span>
+          <code title="<?= $esc($identityMac !== '' ? $identityMac : '—') ?>"><?= $esc($identityMac !== '' ? $identityMac : '—') ?></code>
+          <span class="muted">
+            <?= $esc($identityMacRandomized ? $t('MAC randomizzato') : $t('MAC forte')) ?>
+          </span>
+        </div>
+        <div class="identity-fp-item">
+          <span class="muted"><?= $esc($t('FQDN normalizzato')) ?></span>
+          <code title="<?= $esc((string)($identityFp['fqdn_norm'] ?? '')) ?>"><?= $esc((string)($identityFp['fqdn_norm'] ?? '—')) ?></code>
+        </div>
+        <div class="identity-fp-item">
+          <span class="muted">TLS SHA-256</span>
+          <?php $identityTls = (string)($identityFp['tls_sha256'] ?? ''); ?>
+          <code title="<?= $esc($identityTls !== '' ? $identityTls : '—') ?>"><?= $esc($identityTls !== '' ? mb_strimwidth($identityTls, 0, 24, '…', 'UTF-8') : '—') ?></code>
+        </div>
+        <div class="identity-fp-item">
+          <span class="muted">SSH SHA-256</span>
+          <?php $identitySsh = (string)($identityFp['ssh_sha256'] ?? ''); ?>
+          <code title="<?= $esc($identitySsh !== '' ? $identitySsh : '—') ?>"><?= $esc($identitySsh !== '' ? mb_strimwidth($identitySsh, 0, 24, '…', 'UTF-8') : '—') ?></code>
+        </div>
+        <div class="identity-fp-item">
+          <span class="muted">SNMP ID</span>
+          <?php $identitySnmp = (string)($identityFp['snmp_id'] ?? ''); ?>
+          <code title="<?= $esc($identitySnmp !== '' ? $identitySnmp : '—') ?>"><?= $esc($identitySnmp !== '' ? mb_strimwidth($identitySnmp, 0, 36, '…', 'UTF-8') : '—') ?></code>
+        </div>
+        <div class="identity-fp-item">
+          <span class="muted"><?= $esc($t('Port signature hash')) ?></span>
+          <?php $identityPorts = (string)($identityFp['port_sig_hash'] ?? ''); ?>
+          <code title="<?= $esc($identityPorts !== '' ? $identityPorts : '—') ?>"><?= $esc($identityPorts !== '' ? mb_strimwidth($identityPorts, 0, 24, '…', 'UTF-8') : '—') ?></code>
+        </div>
+        <div class="identity-fp-item">
+          <span class="muted"><?= $esc($t('Hash fingerprint')) ?></span>
+          <?php $identityFpHash = (string)($identityFp['fp_hash'] ?? ''); ?>
+          <code title="<?= $esc($identityFpHash !== '' ? $identityFpHash : '—') ?>"><?= $esc($identityFpHash !== '' ? mb_strimwidth($identityFpHash, 0, 24, '…', 'UTF-8') : '—') ?></code>
+          <span class="muted tabular-nums"><?= $esc($formatDate($identityFp['updated_at'] ?? null, '—')) ?></span>
+        </div>
+      </div>
+
+      <h4 class="hdt-subheading"><?= $esc($t('Storico indirizzi IP')) ?></h4>
+      <?php if (!$hostIpHistory): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessuno storico IP disponibile.')) ?></p>
+        </div>
+      <?php else: ?>
+        <div class="hdt-table-wrap">
+          <table class="hdt-ip-history-table">
+            <thead>
+              <tr>
+                <th>IP</th>
+                <th><?= $esc($t('Prima rilevazione')) ?></th>
+                <th><?= $esc($t('Ultima attività')) ?></th>
+                <th><?= $esc($t('Stato')) ?></th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($hostIpHistory as $ih): ?>
+                <?php $ihCurrent = !empty($ih['is_current']); ?>
+                <tr class="<?= $ihCurrent ? 'is-current' : 'is-history' ?>">
+                  <td><code class="tabular-nums"><?= $esc((string)($ih['ip'] ?? '—')) ?></code></td>
+                  <td class="tabular-nums"><?= $esc($formatDate($ih['first_seen'] ?? null, '—')) ?></td>
+                  <td class="tabular-nums"><?= $esc($formatDate($ih['last_seen'] ?? null, '—')) ?></td>
+                  <td>
+                    <span class="badge <?= $ihCurrent ? 'badge-up' : 'badge-dhcp-moved' ?>">
+                      <?= $esc($ihCurrent ? $t('Corrente') : $t('Storico')) ?>
+                    </span>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+
+      <h4 class="hdt-subheading"><?= $esc($t('Candidati identità in revisione')) ?> (<?= count($hostIdentityCandidates) ?>)</h4>
+      <?php if (!$hostIdentityCandidates): ?>
+        <div class="hdt-empty-state">
+          <p class="muted"><?= $esc($t('Nessun candidato identità in revisione per questo nodo.')) ?></p>
+        </div>
+      <?php else: ?>
+        <div class="identity-candidate-list">
+          <?php foreach ($hostIdentityCandidates as $cand): ?>
+            <?php
+              $candId = (int)($cand['id'] ?? 0);
+              $candStatus = (string)($cand['status'] ?? 'pending');
+              $candScore = (int)($cand['score'] ?? 0);
+              $candSource = is_array($cand['source'] ?? null) ? $cand['source'] : null;
+              $candTarget = is_array($cand['target'] ?? null) ? $cand['target'] : null;
+              $candSourceLabel = $candSource
+                  ? trim((string)($candSource['ip_address'] ?? '—') . ((string)($candSource['hostname'] ?? '') !== '' ? ' (' . (string)$candSource['hostname'] . ')' : ''))
+                  : ('#' . (int)($cand['source_host_id'] ?? 0));
+              $candTargetLabel = $candTarget
+                  ? trim((string)($candTarget['ip_address'] ?? '—') . ((string)($candTarget['hostname'] ?? '') !== '' ? ' (' . (string)$candTarget['hostname'] . ')' : ''))
+                  : ('#' . (int)($cand['target_host_id'] ?? 0));
+              $candSummary = (string)($cand['reason_summary'] ?? '');
+            ?>
+            <div class="identity-candidate-card" data-candidate-id="<?= $candId ?>">
+              <div class="identity-candidate-head">
+                <div>
+                  <strong><?= $esc($t('Nodo sorgente')) ?>:</strong> <?= $esc($candSourceLabel) ?>
+                  <span class="muted">→</span>
+                  <strong><?= $esc($t('Nodo destinazione')) ?>:</strong> <?= $esc($candTargetLabel) ?>
+                </div>
+                <div class="identity-candidate-meta">
+                  <span class="badge <?= $candStatus === 'rejected' ? 'badge-down' : ($candStatus === 'merged' ? 'badge-up' : 'badge-health-warning') ?>">
+                    <?= $esc($candStatus) ?>
+                  </span>
+                  <span class="badge tabular-nums"><?= $esc($t('Punteggio')) ?> <?= $candScore ?></span>
+                  <span class="muted tabular-nums"><?= $esc($formatDate($cand['created_at'] ?? null, '—')) ?></span>
+                </div>
+              </div>
+              <?php if ($candSummary !== ''): ?>
+                <div class="identity-candidate-reasons muted"><?= $esc($candSummary) ?></div>
+              <?php endif; ?>
+              <?php if ($candStatus === 'pending'): ?>
+                <?php if ($isAdmin): ?>
+                  <div class="identity-candidate-actions">
+                    <form method="post" class="inline-form"
+                          data-confirm="<?= $esc($t('Unire il nodo {source} nel nodo {target}? L\'operazione sposta i dati e mantiene stabile l\'host_id di destinazione.', ['source' => $candSourceLabel, 'target' => $candTargetLabel])) ?>">
+                      <input type="hidden" name="action" value="merge_identity_candidate">
+                      <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+                      <input type="hidden" name="tab" value="<?= $esc($activeTab) ?>">
+                      <input type="hidden" name="candidate_id" value="<?= $candId ?>">
+                      <button type="submit" class="btn btn-sm btn-primary"><?= $esc($t('Unisci')) ?></button>
+                    </form>
+                    <form method="post" class="inline-form"
+                          data-confirm="<?= $esc($t('Rifiutare il candidato identità #{id}?', ['id' => $candId])) ?>">
+                      <input type="hidden" name="action" value="reject_identity_candidate">
+                      <input type="hidden" name="csrf_token" value="<?= $esc($csrfToken) ?>">
+                      <input type="hidden" name="tab" value="<?= $esc($activeTab) ?>">
+                      <input type="hidden" name="candidate_id" value="<?= $candId ?>">
+                      <button type="submit" class="btn btn-sm"><?= $esc($t('Rifiuta')) ?></button>
+                    </form>
+                  </div>
+                <?php else: ?>
+                  <p class="muted"><?= $esc($t('Azione disponibile solo per gli amministratori.')) ?></p>
+                <?php endif; ?>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+
+      <?php if ($hostIdentitySwaps): ?>
+        <h4 class="hdt-subheading"><?= $esc($t('Swap MAC / certificati')) ?></h4>
+        <div class="hdt-swap-list">
+          <?php foreach ($hostIdentitySwaps as $swap): ?>
+            <?php
+              $swapKind = (string)($swap['kind'] ?? '');
+              $swapOld = (string)($swap['old_value'] ?? '');
+              $swapNew = (string)($swap['new_value'] ?? '');
+            ?>
+            <div class="hdt-swap-item">
+              <span class="badge hdt-swap-kind badge-health-warning">
+                <?= $esc($swapKind === 'mac' ? $t('MAC swap') : ($swapKind === 'cert' ? $t('Cert swap') : $swapKind)) ?>
+              </span>
+              <span>
+                <code title="<?= $esc($swapOld) ?>"><?= $esc($swapOld !== '' ? mb_strimwidth($swapOld, 0, 20, '…', 'UTF-8') : '—') ?></code>
+                <span class="muted">→</span>
+                <code title="<?= $esc($swapNew) ?>"><?= $esc($swapNew !== '' ? mb_strimwidth($swapNew, 0, 20, '…', 'UTF-8') : '—') ?></code>
+              </span>
+              <span class="muted tabular-nums"><?= $esc((string)($swap['ip_address'] ?? '')) ?> · <?= $esc($formatDate($swap['created_at'] ?? null, '—')) ?></span>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <?php else: ?>
+        <h4 class="hdt-subheading"><?= $esc($t('Swap MAC / certificati')) ?></h4>
+        <p class="muted"><?= $esc($t('Nessuno swap MAC o certificato rilevato.')) ?></p>
+      <?php endif; ?>
+    </div>
+
     <div class="card">
       <h3><?= $esc($t('Ownership & Context')) ?></h3>
       <h4 class="hdt-subheading"><?= $esc($t('Utenti e Referenti Assegnati')) ?></h4>
@@ -1035,12 +1297,35 @@ if ($canReadLlm) {
             </thead>
             <tbody>
               <?php foreach ($technologies as $techItem): ?>
+                <?php
+                  $techKeyValue = trim((string)($techItem['tech_key'] ?? ''));
+                  $techVersionValue = trim((string)($techItem['version_norm'] ?? ''));
+                  if ($techVersionValue === '') {
+                      $techVersionValue = trim((string)($techItem['detected_version'] ?? ''));
+                  }
+                  $techDistroValue = trim((string)($techItem['distro_tag'] ?? ''));
+                  $techConfidenceValue = strtolower(trim((string)($techItem['confidence'] ?? 'medium')));
+                ?>
                 <tr>
-                  <td><strong><?= $esc((string)($techItem['name'] ?? '—')) ?></strong></td>
+                  <td>
+                    <strong><?= $esc((string)($techItem['name'] ?? '—')) ?></strong>
+                    <?php if ($techKeyValue !== ''): ?>
+                      <div class="hdt-tech-key"><code><?= $esc($techKeyValue) ?></code></div>
+                    <?php endif; ?>
+                  </td>
                   <td><?= $esc((string)($techItem['vendor'] ?? '—')) ?></td>
-                  <td><?= $esc((string)($techItem['detected_version'] ?? '—')) ?></td>
+                  <td>
+                    <span class="tabular-nums"><?= $esc($techVersionValue !== '' ? $techVersionValue : '—') ?></span>
+                    <?php if ($techDistroValue !== ''): ?>
+                      <span class="badge hdt-tech-distro"><?= $esc($techDistroValue) ?></span>
+                    <?php endif; ?>
+                  </td>
                   <td class="muted"><?= $esc((string)($techItem['source'] ?? '—')) ?></td>
-                  <td class="muted"><?= $esc((string)($techItem['confidence'] ?? '—')) ?></td>
+                  <td>
+                    <span class="badge <?= $techConfidenceValue === 'low' ? 'port-unverified-badge' : '' ?>">
+                      <?= $esc($techConfidenceValue !== '' ? $techConfidenceValue : '—') ?>
+                    </span>
+                  </td>
                 </tr>
               <?php endforeach; ?>
             </tbody>
@@ -1098,9 +1383,81 @@ if ($canReadLlm) {
                 $bannerSize = $p['banner_binary_size'] ?? null;
                 $bannerTruncated = !empty($p['banner_truncated']);
                 $diagText = $portDiagnosticText($p);
+                $portCveMatches = is_array($p['cve_matches'] ?? null) ? $p['cve_matches'] : [];
+                $portCveCount = isset($p['cve_count']) ? (int)$p['cve_count'] : count($portCveMatches);
+                $portKevCount = isset($p['kev_count']) ? (int)$p['kev_count'] : 0;
+                $portPrimaryTechKey = trim((string)($p['primary_tech_key'] ?? ''));
+                if ($portPrimaryTechKey === '' && $portCveMatches) {
+                    $portPrimaryTechKey = trim((string)($portCveMatches[0]['tech_key'] ?? ''));
+                }
+                $portReviewCount = isset($p['needs_review_count']) ? (int)$p['needs_review_count'] : 0;
+                $portUnverifiedCount = isset($p['unverified_count']) ? (int)$p['unverified_count'] : 0;
+                $portCveFilterUrl = $portPrimaryTechKey !== ''
+                    ? '?page=intel&cve_tech=' . rawurlencode($portPrimaryTechKey) . '#cve-feed'
+                    : '?page=intel#cve-feed';
+                $portKevFilterUrl = $portPrimaryTechKey !== ''
+                    ? '?page=intel&cve_tech=' . rawurlencode($portPrimaryTechKey) . '&kev_only=1#cve-feed'
+                    : '?page=intel&kev_only=1#cve-feed';
+                $portCveTitleParts = [];
+                foreach ($portCveMatches as $matchItem) {
+                    $matchCveId = (string)($matchItem['cve_id'] ?? '');
+                    if ($matchCveId === '') {
+                        continue;
+                    }
+                    $matchStatus = (string)($matchItem['status'] ?? '');
+                    $matchKev = !empty($matchItem['is_kev']) ? ' KEV' : '';
+                    $matchLabel = $matchCveId . $matchKev . ($matchStatus !== '' ? ' [' . $matchStatus . ']' : '');
+                    if (!in_array($matchLabel, $portCveTitleParts, true)) {
+                        $portCveTitleParts[] = $matchLabel;
+                    }
+                }
+                $portCveTitle = implode(', ', array_slice($portCveTitleParts, 0, 8));
               ?>
               <tr>
-                <td><code><?= $esc(strtoupper((string)($p['protocol'] ?? '')) . '/' . (int)($p['port_number'] ?? 0)) ?></code></td>
+                <td>
+                  <code><?= $esc(strtoupper((string)($p['protocol'] ?? '')) . '/' . (int)($p['port_number'] ?? 0)) ?></code>
+                  <?php if ($portCveCount > 0): ?>
+                    <div class="port-cve-badges">
+                      <?php if ($canReadIntel): ?>
+                        <a class="badge port-cve-badge tabular-nums"
+                           href="<?= $esc($portCveFilterUrl) ?>"
+                           title="<?= $esc($t('CVE rilevati per questa porta') . ($portCveTitle !== '' ? ': ' . $portCveTitle : '')) ?>">
+                          CVE <?= $portCveCount ?>
+                        </a>
+                        <?php if ($portKevCount > 0): ?>
+                          <a class="badge badge-kev port-kev-badge tabular-nums"
+                             href="<?= $esc($portKevFilterUrl) ?>"
+                             title="<?= $esc($t('KEV rilevati per questa porta')) ?>">
+                            KEV <?= $portKevCount ?>
+                          </a>
+                        <?php endif; ?>
+                      <?php else: ?>
+                        <span class="badge port-cve-badge tabular-nums"
+                              title="<?= $esc($t('CVE rilevati per questa porta') . ($portCveTitle !== '' ? ': ' . $portCveTitle : '')) ?>">
+                          CVE <?= $portCveCount ?>
+                        </span>
+                        <?php if ($portKevCount > 0): ?>
+                          <span class="badge badge-kev port-kev-badge tabular-nums"
+                                title="<?= $esc($t('KEV rilevati per questa porta')) ?>">
+                            KEV <?= $portKevCount ?>
+                          </span>
+                        <?php endif; ?>
+                      <?php endif; ?>
+                      <?php if ($portReviewCount > 0): ?>
+                        <span class="badge port-review-badge tabular-nums"
+                              title="<?= $esc($t('Da revisionare: versione pacchetto distro con possibile backport')) ?>">
+                          <?= $esc($t('Da revisionare')) ?> <?= $portReviewCount ?>
+                        </span>
+                      <?php endif; ?>
+                      <?php if ($portUnverifiedCount > 0): ?>
+                        <span class="badge port-unverified-badge tabular-nums"
+                              title="<?= $esc($t('Fingerprint sospetto: corrispondenze CVE non verificate')) ?>">
+                          <?= $esc($t('Non verificato')) ?> <?= $portUnverifiedCount ?>
+                        </span>
+                      <?php endif; ?>
+                    </div>
+                  <?php endif; ?>
+                </td>
                 <td>
                   <span class="badge <?= $portStateClass ?>"><?= $esc($portStateLabel) ?></span>
                 </td>

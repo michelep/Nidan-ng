@@ -35,6 +35,7 @@ from app.models.models import (
     HostTechnology,
     Technology,
 )
+from app.tech.service import build_cpe_alias_index, resolve_cpe_technology
 
 logger = logging.getLogger("nidan.intel.sync")
 
@@ -151,31 +152,32 @@ def _ensure_cwe(db: Session, cwe_id: str) -> CweEntry:
     return cwe
 
 
-def _match_technology(db: Session, vendor: str | None, product: str | None) -> Technology | None:
-    if not product:
-        return None
-    norm_prod = product.strip().lower()
-    norm_vendor = vendor.strip().lower() if vendor else None
-
-    if norm_vendor:
-        tech = db.scalar(
-            select(Technology).where(
-                Technology.name == norm_prod,
-                Technology.vendor == norm_vendor,
-            )
-        )
-        if tech:
-            return tech
-
-    return db.scalar(select(Technology).where(Technology.name == norm_prod))
+def _match_technology(
+    db: Session,
+    vendor: str | None,
+    product: str | None,
+    *,
+    alias_index: list[dict[str, Any]] | None = None,
+    tech_cache: dict[str, Technology | None] | None = None,
+) -> Technology | None:
+    return resolve_cpe_technology(
+        db,
+        vendor=vendor,
+        product=product,
+        alias_index=alias_index,
+        tech_cache=tech_cache,
+    )
 
 
-def _extract_cpe_ranges(configurations: list[dict[str, Any]], db: Session) -> list[dict[str, Any]]:
-    tracked_techs = db.scalars(select(Technology).where(Technology.is_tracked.is_(True))).all()
-    if not tracked_techs:
-        return []
-
-    known_names = {t.name.lower() for t in tracked_techs}
+def _extract_cpe_ranges(
+    configurations: list[dict[str, Any]],
+    db: Session,
+    *,
+    alias_index: list[dict[str, Any]] | None = None,
+    tech_cache: dict[str, Technology | None] | None = None,
+) -> list[dict[str, Any]]:
+    entries = alias_index if alias_index is not None else build_cpe_alias_index(db)
+    cache = tech_cache if tech_cache is not None else {}
     ranges: list[dict[str, Any]] = []
 
     def _walk_nodes(nodes: list[dict[str, Any]]) -> None:
@@ -189,11 +191,15 @@ def _extract_cpe_ranges(configurations: list[dict[str, Any]], db: Session) -> li
                     continue
                 vendor = parts[3] if parts[3] != "*" else None
                 product = parts[4].lower() if parts[4] != "*" else None
-                if not product or product not in known_names:
-                    continue
-
-                tech = _match_technology(db, vendor, product)
-                if not tech:
+                tech = resolve_cpe_technology(
+                    db,
+                    vendor=vendor,
+                    product=product,
+                    cpe_uri=cpe_uri,
+                    alias_index=entries,
+                    tech_cache=cache,
+                )
+                if not tech or not bool(tech.is_tracked):
                     continue
 
                 fixed_ver = parts[5] if len(parts) > 5 and parts[5] not in ("*", "-") else None
@@ -272,6 +278,8 @@ def upsert_nvd_items(db: Session, items: list[dict[str, Any]]) -> dict[str, int]
     cve_count = 0
     cwe_links_count = 0
     tech_links_count = 0
+    alias_index = build_cpe_alias_index(db)
+    tech_cache: dict[str, Technology | None] = {}
 
     for wrapper in items:
         cve_obj = wrapper.get("cve") or {}
@@ -328,13 +336,19 @@ def upsert_nvd_items(db: Session, items: list[dict[str, Any]]) -> dict[str, int]
                         entry.cwes.append(cwe)
                         cwe_links_count += 1
 
-        extracted_ranges = _extract_cpe_ranges(cve_obj.get("configurations") or [], db)
+        extracted_ranges = _extract_cpe_ranges(
+            cve_obj.get("configurations") or [],
+            db,
+            alias_index=alias_index,
+            tech_cache=tech_cache,
+        )
         for r in extracted_ranges:
             exists = db.scalar(
                 select(CveAffectedTechnology).where(
                     CveAffectedTechnology.cve_id == cve_id,
                     CveAffectedTechnology.technology_id == r["technology_id"],
                     CveAffectedTechnology.version_start_including == r["version_start_including"],
+                    CveAffectedTechnology.version_start_excluding == r["version_start_excluding"],
                     CveAffectedTechnology.version_end_including == r["version_end_including"],
                     CveAffectedTechnology.version_end_excluding == r["version_end_excluding"],
                 )
@@ -397,18 +411,52 @@ def sync_cve_cwe_once(
         force_lookback=force_lookback,
     )
 
-    host_ids = db.scalars(select(HostTechnology.host_id).distinct()).all()
-    for host_id in host_ids:
-        run_enrichments_for_host(db, int(host_id))
-
+    # Persist feed updates before potentially long host enrichment and process hosts in
+    # bounded committed batches to avoid a single huge transaction at ~10k hosts.
     db.commit()
+    try:
+        batch_size = int(getattr(settings, "FEED_SYNC_HOST_BATCH_SIZE", 200) or 200)
+    except (TypeError, ValueError):
+        batch_size = 200
+    batch_size = max(1, min(5000, batch_size))
+    recalculated = 0
+    enrich_batches = 0
+    enrich_errors = 0
+    last_host_id = 0
+    while True:
+        host_ids = list(
+            db.scalars(
+                select(HostTechnology.host_id)
+                .where(HostTechnology.host_id > last_host_id)
+                .distinct()
+                .order_by(HostTechnology.host_id.asc())
+                .limit(batch_size)
+            ).all()
+        )
+        if not host_ids:
+            break
+        for raw_host_id in host_ids:
+            host_id = int(raw_host_id)
+            last_host_id = max(last_host_id, host_id)
+            recalculated += 1
+            try:
+                with db.begin_nested():
+                    run_enrichments_for_host(db, host_id)
+            except Exception as exc:
+                enrich_errors += 1
+                logger.exception("Errore enrichment host #%s durante sync CVE/CWE: %s", host_id, exc)
+        db.commit()
+        enrich_batches += 1
+
     result = {
         **stats,
         **kev_stats,
         "sync_mode": mode,
         "since": start_dt.isoformat(),
         "until": now.isoformat(),
-        "hosts_recalculated": len(host_ids),
+        "hosts_recalculated": recalculated,
+        "host_enrich_batches": enrich_batches,
+        "host_enrich_errors": enrich_errors,
         "synced_at": now.isoformat(),
     }
     logger.info("Sincronizzazione CVE/CWE/KEV completata: %s", result)

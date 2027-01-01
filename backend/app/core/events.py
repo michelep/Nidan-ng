@@ -22,8 +22,8 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -31,6 +31,8 @@ import httpx
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.bounded_dispatcher import BoundedDispatcher
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.ack_policy import (
     MASS_ANOMALY_EVENT_TYPES,
@@ -56,7 +58,21 @@ EVENT_TYPES: dict[str, str] = {
     "nuclei_scan": "Scansione vulnerabilità nuclei",
 }
 
-_WEBHOOK_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="nidan-webhook")
+def _run_webhook_job(job: dict[str, Any]) -> None:
+    _deliver_webhook(
+        int(job.get("webhook_id") or 0),
+        str(job.get("url") or ""),
+        job.get("secret"),
+        job.get("payload") if isinstance(job.get("payload"), dict) else {},
+    )
+
+
+_WEBHOOK_DISPATCHER = BoundedDispatcher(
+    "webhook",
+    _run_webhook_job,
+    maxsize=max(1, int(getattr(settings, "WEBHOOK_QUEUE_MAXSIZE", 500) or 500)),
+    workers=max(1, int(getattr(settings, "WEBHOOK_WORKERS", 4) or 4)),
+)
 
 
 def _build_payload(event: NetworkChangeEvent) -> dict[str, Any]:
@@ -140,19 +156,36 @@ def _deliver_webhook(webhook_id: int, url: str, secret: str | None, payload: dic
         signature = hmac.new(secret.encode("utf-8"), body.encode("utf-8"), hashlib.sha256).hexdigest()
         headers["X-Nidan-Signature-256"] = f"sha256={signature}"
 
+    timeout = max(0.5, float(getattr(settings, "WEBHOOK_TIMEOUT_SECONDS", 5.0) or 5.0))
+    max_retries = max(0, min(5, int(getattr(settings, "WEBHOOK_MAX_RETRIES", 1) or 0)))
+    backoff = max(0.0, min(30.0, float(getattr(settings, "WEBHOOK_RETRY_BACKOFF_SECONDS", 1.0) or 0.0)))
     status_code: int | None = None
     error: str | None = None
     success = False
-    try:
-        with httpx.Client(timeout=5.0) as client:
-            resp = client.post(url, content=body, headers=headers)
-        status_code = resp.status_code
-        success = 200 <= status_code < 300
-        if not success:
+    attempts = max_retries + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.post(url, content=body, headers=headers)
+            status_code = resp.status_code
+            success = 200 <= status_code < 300
+            if success:
+                error = None
+                break
             error = f"HTTP {status_code}: {resp.text[:300]}"
-    except Exception as exc:
-        error = str(exc)[:300]
-        logger.warning("Consegna webhook #%s a %s fallita: %s", webhook_id, url, error)
+        except Exception as exc:
+            status_code = None
+            error = str(exc)[:300]
+        logger.warning(
+            "Consegna webhook #%s a %s fallita (tentativo %s/%s): %s",
+            webhook_id,
+            url,
+            attempt,
+            attempts,
+            error,
+        )
+        if attempt < attempts and backoff > 0:
+            time.sleep(backoff)
 
     _log_delivery(
         webhook_id=webhook_id,
@@ -183,7 +216,21 @@ def _dispatch_webhooks(db: Session, payload: dict[str, Any]) -> None:
             continue
         job_payload = dict(payload)
         job_payload["delivery_id"] = uuid.uuid4().hex
-        _WEBHOOK_POOL.submit(_deliver_webhook, hook.id, hook.url, hook.secret, job_payload)
+        queued = _WEBHOOK_DISPATCHER.submit(
+            {
+                "webhook_id": hook.id,
+                "url": hook.url,
+                "secret": hook.secret,
+                "payload": job_payload,
+            }
+        )
+        if not queued:
+            logger.warning(
+                "Webhook #%s rifiutato per coda piena (event=%s delivery=%s)",
+                hook.id,
+                event_type,
+                job_payload.get("delivery_id"),
+            )
 
 
 def emit_event(
@@ -335,7 +382,7 @@ def send_webhook_to_endpoint(
     event_type: str,
     summary: str,
     details: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     """Invia un payload a uno specifico endpoint webhook (es. azione di un monitor)."""
     payload = {
         "event_id": None,
@@ -353,4 +400,26 @@ def send_webhook_to_endpoint(
         "detected_at": datetime.now(timezone.utc).isoformat(),
         "delivery_id": uuid.uuid4().hex,
     }
-    _WEBHOOK_POOL.submit(_deliver_webhook, webhook.id, webhook.url, webhook.secret, payload)
+    queued = _WEBHOOK_DISPATCHER.submit(
+        {
+            "webhook_id": webhook.id,
+            "url": webhook.url,
+            "secret": webhook.secret,
+            "payload": payload,
+        }
+    )
+    if not queued:
+        logger.warning(
+            "Webhook azione monitor #%s rifiutato per coda piena (event=%s)",
+            webhook.id,
+            event_type,
+        )
+    return queued
+
+
+def flush_webhook_queue(timeout: float | None = None) -> bool:
+    return _WEBHOOK_DISPATCHER.flush(timeout=timeout)
+
+
+def pending_webhooks() -> int:
+    return _WEBHOOK_DISPATCHER.pending()

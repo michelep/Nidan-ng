@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import case, delete, func, or_, select, text, update
+from sqlalchemy import and_, case, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.acl import require_acl
@@ -67,6 +67,9 @@ from app.models.models import (
     CweEntry,
     Host,
     HostAssignment,
+    HostCveMatch,
+    HostFingerprint,
+    HostMacHistory,
     HostMonitor,
     HostNucleiScan,
     HostScanObservation,
@@ -102,6 +105,8 @@ from app.notifications.sender import send_notification
 from app.scanner.banner_sanitizer import banner_payload, sanitize_label
 from app.scanner.fingerprint_diagnostics import analyze_host_ports
 from app.scanner.host_identity import resolve_hostname
+from app.identity.service import get_host_identity_payload
+from app.tech.service import normalize_host_technologies
 from app.tls.service import serialize_tls_certificate
 from app.scanner.job_timeout import expire_stale_scan_jobs
 from app.scanner.scheduler_worker import compute_next_run as compute_scan_next_run
@@ -886,11 +891,13 @@ def dashboard_critical_hosts(
 def _serialize_network_event(
     event: NetworkChangeEvent,
     host_criticality: str | None = None,
+    network_name: str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": event.id,
         "scan_job_id": event.scan_job_id,
         "network_id": event.network_id,
+        "network_name": network_name,
         "host_id": event.host_id,
         "port_id": event.port_id,
         "event_type": event.event_type,
@@ -916,8 +923,12 @@ def list_events(
     db: Session = Depends(get_db),
 ):
     stmt = (
-        select(NetworkChangeEvent, Host.criticality)
+        select(NetworkChangeEvent, Host.criticality, ScanNetwork.name)
         .outerjoin(Host, Host.id == NetworkChangeEvent.host_id)
+        .outerjoin(
+            ScanNetwork,
+            ScanNetwork.id == func.coalesce(NetworkChangeEvent.network_id, Host.network_id),
+        )
     )
     if only_unacknowledged:
         stmt = stmt.where(NetworkChangeEvent.acknowledged.is_(False))
@@ -925,8 +936,8 @@ def list_events(
         stmt.order_by(NetworkChangeEvent.detected_at.desc(), NetworkChangeEvent.id.desc()).limit(limit)
     ).all()
     return [
-        _serialize_network_event(event, host_criticality)
-        for event, host_criticality in rows
+        _serialize_network_event(event, host_criticality, network_name)
+        for event, host_criticality, network_name in rows
     ]
 
 
@@ -951,6 +962,7 @@ def list_events_paged(
             func.lower(NetworkChangeEvent.event_type).like(like),
             func.lower(NetworkChangeEvent.ip_address).like(like),
             func.lower(NetworkChangeEvent.summary).like(like),
+            func.lower(func.coalesce(ScanNetwork.name, "")).like(like),
         ]
         if query_text.isdigit():
             numeric = int(query_text)
@@ -962,6 +974,7 @@ def list_events_paged(
         "id": NetworkChangeEvent.id,
         "detected_at": NetworkChangeEvent.detected_at,
         "event_type": NetworkChangeEvent.event_type,
+        "network_name": func.coalesce(ScanNetwork.name, ""),
         "ip_address": NetworkChangeEvent.ip_address,
         "summary": NetworkChangeEvent.summary,
         "acknowledged": NetworkChangeEvent.acknowledged,
@@ -969,10 +982,22 @@ def list_events_paged(
     sort_column = sort_columns.get(sort, NetworkChangeEvent.detected_at)
     order_clause = sort_column.asc() if dir == "asc" else sort_column.desc()
 
-    total = db.scalar(select(func.count(NetworkChangeEvent.id)).where(*filters)) or 0
+    join_host = Host.id == NetworkChangeEvent.host_id
+    join_network = ScanNetwork.id == func.coalesce(NetworkChangeEvent.network_id, Host.network_id)
+    total = (
+        db.scalar(
+            select(func.count(NetworkChangeEvent.id))
+            .select_from(NetworkChangeEvent)
+            .outerjoin(Host, join_host)
+            .outerjoin(ScanNetwork, join_network)
+            .where(*filters)
+        )
+        or 0
+    )
     rows = db.execute(
-        select(NetworkChangeEvent, Host.criticality)
-        .outerjoin(Host, Host.id == NetworkChangeEvent.host_id)
+        select(NetworkChangeEvent, Host.criticality, ScanNetwork.name)
+        .outerjoin(Host, join_host)
+        .outerjoin(ScanNetwork, join_network)
         .where(*filters)
         .order_by(order_clause, NetworkChangeEvent.id.desc())
         .offset(offset)
@@ -980,8 +1005,8 @@ def list_events_paged(
     ).all()
     return {
         "items": [
-            _serialize_network_event(event, host_criticality)
-            for event, host_criticality in rows
+            _serialize_network_event(event, host_criticality, network_name)
+            for event, host_criticality, network_name in rows
         ],
         "total": int(total),
         "limit": limit,
@@ -1898,9 +1923,54 @@ def create_scan(
 # Nodi di Rete (Hosts), Porte, Tag e Assegnazioni
 # ============================================================================
 
-def _serialize_port_for_api(port_obj: Port, diagnostic: dict[str, Any] | None = None) -> dict[str, Any]:
+def _serialize_host_cve_match(match: HostCveMatch, cve: CveEntry | None = None) -> dict[str, Any]:
+    return {
+        "id": match.id,
+        "host_id": match.host_id,
+        "cve_id": match.cve_id,
+        "tech_key": match.tech_key,
+        "port_id": match.port_id,
+        "port": match.port,
+        "proto": match.proto,
+        "version_norm": match.version_norm,
+        "distro_tag": match.distro_tag,
+        "match_type": match.match_type,
+        "confidence": match.confidence,
+        "is_kev": bool(match.is_kev),
+        "status": match.status,
+        "matched_at": match.matched_at,
+        "severity": cve.severity if cve is not None else None,
+        "cvss_v3_score": float(cve.cvss_v3_score) if cve is not None and cve.cvss_v3_score is not None else None,
+        "kev_due_date": cve.kev_due_date if cve is not None else None,
+    }
+
+
+def _load_host_cve_matches(db: Session, host_id: int) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
+    rows = db.execute(
+        select(HostCveMatch, CveEntry)
+        .outerjoin(CveEntry, CveEntry.cve_id == HostCveMatch.cve_id)
+        .where(HostCveMatch.host_id == host_id)
+        .order_by(HostCveMatch.is_kev.desc(), HostCveMatch.cve_id.asc(), HostCveMatch.id.asc())
+    ).all()
+    all_items: list[dict[str, Any]] = []
+    by_port: dict[int, list[dict[str, Any]]] = {}
+    for match, cve in rows:
+        item = _serialize_host_cve_match(match, cve)
+        all_items.append(item)
+        if match.port_id is not None:
+            by_port.setdefault(int(match.port_id), []).append(item)
+    return all_items, by_port
+
+
+def _serialize_port_for_api(
+    port_obj: Port,
+    diagnostic: dict[str, Any] | None = None,
+    cve_matches: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     banner = banner_payload(port_obj.banner_raw)
     diag = diagnostic or {"has_warning": False, "severity": None, "codes": []}
+    matches = cve_matches or []
+    tech_keys = sorted({str(item.get("tech_key")) for item in matches if item.get("tech_key")})
     return {
         "id": port_obj.id,
         "port_number": port_obj.port_number,
@@ -1917,6 +1987,13 @@ def _serialize_port_for_api(port_obj: Port, diagnostic: dict[str, Any] | None = 
         "banner_truncated": banner["banner_truncated"],
         "fingerprint_diagnostic": diag,
         "fingerprint_warning": bool(diag.get("has_warning")),
+        "cve_matches": matches,
+        "cve_count": len(matches),
+        "kev_count": sum(1 for item in matches if item.get("is_kev")),
+        "needs_review_count": sum(1 for item in matches if item.get("status") == "needs_review"),
+        "unverified_count": sum(1 for item in matches if item.get("status") == "unverified"),
+        "cve_tech_keys": tech_keys,
+        "primary_tech_key": tech_keys[0] if tech_keys else None,
         "first_seen_at": port_obj.first_seen_at,
         "last_seen_at": port_obj.last_seen_at,
     }
@@ -1946,10 +2023,266 @@ def _serialize_port_history_for_api(ph: PortHistory) -> dict[str, Any]:
     }
 
 
+_MAC_SEARCH_CHARS_RE = re.compile(r"^[0-9a-fA-F:.\-\s]+$")
+_MAC_NON_HEX_RE = re.compile(r"[^0-9a-f]")
+
+
+def _normalize_mac_hex_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    clean = _MAC_NON_HEX_RE.sub("", str(value).strip().lower())
+    if len(clean) != 12:
+        return None
+    return clean
+
+
+def _format_mac_norm_hex(value: str | None) -> str | None:
+    if not value or len(value) != 12:
+        return None
+    return ":".join(value[i : i + 2] for i in range(0, 12, 2))
+
+
+def _mac_norm_is_randomized(value: str | None) -> bool:
+    if not value or len(value) != 12:
+        return False
+    try:
+        return bool(int(value[:2], 16) & 0x02)
+    except ValueError:
+        return False
+
+
+def _parse_mac_search_input(raw: str | None) -> tuple[str, bool] | None:
+    text = str(raw or "").strip()
+    if not text or len(text) > 32 or not _MAC_SEARCH_CHARS_RE.match(text):
+        return None
+    hexnorm = _MAC_NON_HEX_RE.sub("", text.lower())
+    if len(hexnorm) < 4 or len(hexnorm) > 12:
+        return None
+    return hexnorm, len(hexnorm) == 12
+
+
+def _mac_col_condition(column, hexnorm: str, exact: bool):
+    if exact:
+        return column == hexnorm
+    return column.like(f"{hexnorm}%")
+
+
+def _normalized_mac_sql(column):
+    expr = func.lower(column)
+    expr = func.replace(expr, ":", "")
+    expr = func.replace(expr, "-", "")
+    expr = func.replace(expr, ".", "")
+    return expr
+
+
+def _mac_search_meta(db: Session, raw: str | None) -> dict[int, dict[str, Any]] | None:
+    parsed = _parse_mac_search_input(raw)
+    if parsed is None:
+        return None
+    hexnorm, exact = parsed
+    records: list[dict[str, Any]] = []
+
+    host_rows = db.execute(
+        select(Host.id, Host.mac_norm, Host.mac_address).where(
+            or_(
+                _mac_col_condition(Host.mac_norm, hexnorm, exact),
+                and_(
+                    Host.mac_norm.is_(None),
+                    _mac_col_condition(_normalized_mac_sql(Host.mac_address), hexnorm, exact),
+                ),
+            )
+        ).limit(500)
+    ).all()
+    for host_id, mac_norm_col, mac_address in host_rows:
+        norm = _normalize_mac_hex_value(mac_norm_col) or _normalize_mac_hex_value(mac_address)
+        if not norm:
+            continue
+        records.append(
+            {
+                "host_id": int(host_id),
+                "mac_norm": norm,
+                "mac": _format_mac_norm_hex(norm),
+                "is_randomized": _mac_norm_is_randomized(norm),
+                "source": "current",
+                "is_current": True,
+            }
+        )
+
+    fp_rows = db.execute(
+        select(
+            HostFingerprint.host_id,
+            HostFingerprint.mac_norm,
+            HostFingerprint.mac,
+            HostFingerprint.is_mac_randomized,
+        ).where(
+            or_(
+                _mac_col_condition(HostFingerprint.mac_norm, hexnorm, exact),
+                and_(
+                    HostFingerprint.mac_norm.is_(None),
+                    _mac_col_condition(_normalized_mac_sql(HostFingerprint.mac), hexnorm, exact),
+                ),
+            )
+        ).limit(500)
+    ).all()
+    for host_id, mac_norm_col, mac_col, randomized_col in fp_rows:
+        norm = _normalize_mac_hex_value(mac_norm_col) or _normalize_mac_hex_value(mac_col)
+        if not norm:
+            continue
+        records.append(
+            {
+                "host_id": int(host_id),
+                "mac_norm": norm,
+                "mac": _format_mac_norm_hex(norm),
+                "is_randomized": bool(randomized_col) if randomized_col is not None else _mac_norm_is_randomized(norm),
+                "source": "fingerprint",
+                "is_current": True,
+            }
+        )
+
+    hist_rows = db.scalars(
+        select(HostMacHistory)
+        .where(_mac_col_condition(HostMacHistory.mac_norm, hexnorm, exact))
+        .order_by(HostMacHistory.is_current.desc(), HostMacHistory.last_seen.desc())
+        .limit(500)
+    ).all()
+    for row in hist_rows:
+        if not row.mac_norm:
+            continue
+        records.append(
+            {
+                "host_id": int(row.host_id),
+                "mac_norm": row.mac_norm,
+                "mac": row.mac or _format_mac_norm_hex(row.mac_norm),
+                "is_randomized": bool(row.is_randomized) if row.is_randomized is not None else _mac_norm_is_randomized(row.mac_norm),
+                "source": "history",
+                "is_current": bool(row.is_current),
+            }
+        )
+
+    swap_logs = db.scalars(
+        select(ActionLog)
+        .where(
+            ActionLog.action == "host.identity_swap",
+            ActionLog.entity_type == "host",
+        )
+        .order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
+        .limit(5000)
+    ).all()
+    for log in swap_logs:
+        meta = log.metadata_json if isinstance(log.metadata_json, dict) else {}
+        if str(meta.get("kind") or "").lower() != "mac":
+            continue
+        try:
+            host_id = int(str(log.entity_id or ""))
+        except (TypeError, ValueError):
+            continue
+        for value in (meta.get("old_value"), meta.get("new_value")):
+            norm = _normalize_mac_hex_value(value)
+            if not norm:
+                continue
+            if exact and norm != hexnorm:
+                continue
+            if not exact and not norm.startswith(hexnorm):
+                continue
+            records.append(
+                {
+                    "host_id": host_id,
+                    "mac_norm": norm,
+                    "mac": _format_mac_norm_hex(norm),
+                    "is_randomized": _mac_norm_is_randomized(norm),
+                    "source": "swap",
+                    "is_current": False,
+                }
+            )
+    if not records:
+        return {}
+
+    host_ids = sorted({int(item["host_id"]) for item in records})
+    host_current_rows = db.execute(
+        select(Host.id, Host.mac_norm, Host.mac_address).where(Host.id.in_(host_ids))
+    ).all()
+    current_norm_by_host: dict[int, str | None] = {}
+    current_mac_by_host: dict[int, str | None] = {}
+    for host_id, mac_norm_col, mac_address in host_current_rows:
+        norm = _normalize_mac_hex_value(mac_norm_col) or _normalize_mac_hex_value(mac_address)
+        current_norm_by_host[int(host_id)] = norm
+        current_mac_by_host[int(host_id)] = _format_mac_norm_hex(norm)
+    fp_randomized_by_host: dict[int, bool] = {}
+    for fp in db.scalars(select(HostFingerprint).where(HostFingerprint.host_id.in_(host_ids))).all():
+        fp_randomized_by_host[int(fp.host_id)] = bool(fp.is_mac_randomized)
+
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for item in records:
+        if int(item["host_id"]) not in current_norm_by_host:
+            continue
+        grouped.setdefault(int(item["host_id"]), []).append(item)
+    result: dict[int, dict[str, Any]] = {}
+    for host_id, items in grouped.items():
+        current_norm = current_norm_by_host.get(host_id)
+        # Prefer a match against the current MAC; otherwise pick history/swap (latest priority from query order).
+        current_item = next(
+            (
+                item
+                for item in items
+                if item["mac_norm"] == current_norm
+                or (item["source"] == "current" and current_norm is None)
+            ),
+            None,
+        )
+        if current_item is not None:
+            chosen = current_item
+            historical = False
+        else:
+            chosen = items[0]
+            historical = True
+        randomized = bool(chosen.get("is_randomized"))
+        if chosen.get("source") in ("current", "fingerprint") and host_id in fp_randomized_by_host:
+            randomized = bool(fp_randomized_by_host[host_id])
+        result[host_id] = {
+            "mac": chosen.get("mac") or current_mac_by_host.get(host_id),
+            "mac_norm": chosen.get("mac_norm"),
+            "historical": historical,
+            "randomized": randomized,
+            "source": chosen.get("source"),
+            "current_mac": current_mac_by_host.get(host_id),
+        }
+    return result
+
+
+def _load_host_mac_maps(
+    db: Session,
+    host_ids: list[int],
+) -> tuple[dict[int, bool], dict[int, list[dict[str, Any]]]]:
+    if not host_ids:
+        return {}, {}
+    randomized: dict[int, bool] = {}
+    for fp in db.scalars(select(HostFingerprint).where(HostFingerprint.host_id.in_(host_ids))).all():
+        randomized[int(fp.host_id)] = bool(fp.is_mac_randomized)
+    history: dict[int, list[dict[str, Any]]] = {}
+    rows = db.scalars(
+        select(HostMacHistory)
+        .where(HostMacHistory.host_id.in_(host_ids))
+        .order_by(HostMacHistory.is_current.desc(), HostMacHistory.last_seen.desc(), HostMacHistory.id.desc())
+    ).all()
+    for row in rows:
+        history.setdefault(int(row.host_id), []).append(
+            {
+                "mac": row.mac or _format_mac_norm_hex(row.mac_norm),
+                "mac_norm": row.mac_norm,
+                "is_current": bool(row.is_current),
+                "is_randomized": bool(row.is_randomized) if row.is_randomized is not None else _mac_norm_is_randomized(row.mac_norm),
+                "first_seen": row.first_seen,
+                "last_seen": row.last_seen,
+            }
+        )
+    return randomized, history
+
+
 @router.get("/hosts", dependencies=[Depends(require_acl("hosts", "read"))])
 def list_hosts(
     tag: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=255),
     db: Session = Depends(get_db),
 ):
     stmt = select(Host)
@@ -1966,6 +2299,23 @@ def list_hosts(
         if clean_status not in ("up", "down", "unknown"):
             raise HTTPException(status_code=400, detail="Stato host non valido")
         stmt = stmt.where(Host.status == clean_status)
+    clean_q = (q or "").strip()
+    mac_meta = _mac_search_meta(db, clean_q) if clean_q else None
+    if clean_q:
+        like = f"%{clean_q.lower()}%"
+        text_cond = or_(
+            func.lower(Host.ip_address).like(like),
+            func.lower(func.coalesce(Host.hostname, "")).like(like),
+            Host.id.in_(
+                select(host_tags_table.c.host_id)
+                .join(Tag, Tag.id == host_tags_table.c.tag_id)
+                .where(func.lower(Tag.name).like(like))
+            ),
+        )
+        if mac_meta:
+            stmt = stmt.where(or_(text_cond, Host.id.in_(list(mac_meta.keys()))))
+        else:
+            stmt = stmt.where(text_cond)
     hosts = db.scalars(stmt.order_by(Host.ip_address.asc())).all()
     resolved_any = False
     for host_row in hosts:
@@ -1976,15 +2326,23 @@ def list_hosts(
                 resolved_any = True
     if resolved_any:
         db.commit()
+    host_ids = [int(h.id) for h in hosts]
+    fp_randomized, mac_history = _load_host_mac_maps(db, host_ids)
     out = []
     for h in hosts:
         open_ports_count = sum(1 for p in h.ports if p.state == "open")
         open_vulns_count = sum(1 for v in h.vulnerabilities if v.status == "open")
+        mac_norm = _normalize_mac_hex_value(h.mac_norm) or _normalize_mac_hex_value(h.mac_address)
+        mac_randomized = fp_randomized.get(int(h.id), _mac_norm_is_randomized(mac_norm))
         out.append(
             {
                 "id": h.id,
                 "ip_address": h.ip_address,
                 "mac_address": h.mac_address,
+                "mac_norm": mac_norm,
+                "mac_randomized": bool(mac_randomized),
+                "mac_history": mac_history.get(int(h.id), []),
+                "mac_match": (mac_meta or {}).get(int(h.id)) if mac_meta is not None else None,
                 "fingerprint": h.fingerprint,
                 "hostname": h.hostname,
                 "os_guess": h.os_guess,
@@ -2144,6 +2502,8 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
                 "created_at": diag_row.created_at,
             }
         )
+    identity_payload = get_host_identity_payload(db, host)
+    host_cve_matches, host_cve_matches_by_port = _load_host_cve_matches(db, host.id)
     open_ports_count = sum(1 for p in sorted_ports if p.state == "open")
     open_filtered_ports_count = sum(1 for p in sorted_ports if p.state == "open_filtered")
     open_vulns_count = sum(1 for hv in host.vulnerabilities if hv.status == "open")
@@ -2207,6 +2567,11 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
         ],
         "snmp_diagnostics": snmp_diagnostics,
         "tls_certificates": [serialize_tls_certificate(row) for row in tls_rows],
+        "identity": identity_payload["fingerprint"],
+        "ip_history": identity_payload["ip_history"],
+        "dhcp_moved": bool(identity_payload["dhcp_moved"]),
+        "identity_candidates": identity_payload["candidates"],
+        "identity_swaps": identity_payload["swaps"],
         "ingest": {
             "first_seen_at": host.first_seen_at,
             "last_seen_at": host.last_seen_at,
@@ -2235,12 +2600,17 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
             for n in notes
         ],
         "ports": [
-            _serialize_port_for_api(port_item, diagnostic)
+            _serialize_port_for_api(
+                port_item,
+                diagnostic,
+                host_cve_matches_by_port.get(int(port_item.id), []),
+            )
             for port_item, diagnostic in zip(
                 sorted_ports,
                 analyze_host_ports(sorted_ports),
             )
         ],
+        "cve_matches": host_cve_matches,
         "port_history": [
             _serialize_port_history_for_api(ph)
             for ph in history
@@ -2271,11 +2641,17 @@ def get_host_detail(host_id: int, db: Session = Depends(get_db)):
             {
                 "id": ht.id,
                 "technology_id": ht.technology_id,
+                "tech_key": ht.tech_key,
                 "name": ht.technology.name if ht.technology else None,
                 "vendor": ht.technology.vendor if ht.technology else None,
+                "port": ht.port,
+                "proto": ht.proto,
                 "detected_version": ht.detected_version,
+                "version_norm": ht.version_norm,
+                "distro_tag": ht.distro_tag,
                 "source": ht.source,
                 "confidence": ht.confidence,
+                "last_seen": ht.last_seen or ht.last_seen_at,
             }
             for ht in host.technologies
         ],
@@ -2404,8 +2780,9 @@ def list_host_ports(host_id: int, db: Session = Depends(get_db)):
 
     ports = sorted(host.ports, key=lambda item: (item.protocol, item.port_number))
     diagnostics = analyze_host_ports(ports)
+    _all_matches, matches_by_port = _load_host_cve_matches(db, host.id)
     return [
-        _serialize_port_for_api(p, diag)
+        _serialize_port_for_api(p, diag, matches_by_port.get(int(p.id), []))
         for p, diag in zip(ports, diagnostics)
     ]
 
@@ -3450,6 +3827,7 @@ def _cve_filters(
     kev_only: bool,
     technology_id: int | None,
     cwe: str | None,
+    tech_key: str | None = None,
 ) -> list[Any]:
     filters: list[Any] = []
     if q and q.strip():
@@ -3479,6 +3857,19 @@ def _cve_filters(
                 CveAffectedTechnology.technology_id == technology_id
             )
         )
+    if tech_key and tech_key.strip():
+        clean_key = tech_key.strip().lower()
+        tech_ids = select(Technology.id).where(
+            or_(
+                func.lower(func.coalesce(Technology.tech_key, "")) == clean_key,
+                func.lower(Technology.name) == clean_key,
+            )
+        )
+        filters.append(
+            CveEntry.affected_technologies.any(
+                CveAffectedTechnology.technology_id.in_(tech_ids)
+            )
+        )
     if cwe and cwe.strip():
         clean_cwe = cwe.strip().upper()
         filters.append(CveEntry.cwes.any(CweEntry.cwe_id == clean_cwe))
@@ -3491,6 +3882,7 @@ def list_cves_paged(
     severity: str | None = Query(default=None, max_length=16),
     kev_only: bool = Query(default=False),
     technology_id: int | None = Query(default=None, ge=1),
+    tech_key: str | None = Query(default=None, max_length=120),
     cwe: str | None = Query(default=None, max_length=32),
     sort: str = Query(default="modified_at"),
     dir: str = Query(default="desc", pattern="^(asc|desc)$"),
@@ -3498,7 +3890,7 @@ def list_cves_paged(
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
-    filters = _cve_filters(db, q, severity, kev_only, technology_id, cwe)
+    filters = _cve_filters(db, q, severity, kev_only, technology_id, cwe, tech_key)
     total_stmt = select(func.count(CveEntry.id))
     if filters:
         total_stmt = total_stmt.where(*filters)
@@ -3558,6 +3950,7 @@ def list_cves_paged(
             "severity": severity or "",
             "kev_only": bool(kev_only),
             "technology_id": technology_id,
+            "tech_key": tech_key or "",
             "cwe": cwe or "",
         },
     }
@@ -3636,6 +4029,7 @@ def list_technologies(db: Session = Depends(get_db)):
         {
             "id": t.id,
             "name": t.name,
+            "tech_key": t.tech_key or t.name,
             "vendor": t.vendor,
             "category": t.category,
             "cpe_prefix": t.cpe_prefix,
@@ -3696,8 +4090,10 @@ def list_technology_hosts(tech_id: int, db: Session = Depends(get_db)):
         "technology": {
             "id": tech.id,
             "name": tech.name,
+            "tech_key": tech.tech_key or tech.name,
             "vendor": tech.vendor,
             "category": tech.category,
+            "cpe_prefix": tech.cpe_prefix,
             "is_tracked": bool(tech.is_tracked),
         },
         "hosts": hosts,
@@ -3919,6 +4315,7 @@ def trigger_host_enrichment(
     host = db.scalar(select(Host).where(Host.id == host_id))
     if not host:
         raise HTTPException(status_code=404, detail="Host non trovato")
+    normalize_host_technologies(db, host.id)
     run_enrichments_for_host(db, host.id)
     log_action(
         db,
@@ -4622,7 +5019,7 @@ def create_monitor(
         action_notification_id=payload.action_notification_id if payload.action_type == "notification" else None,
         agent_id=payload.agent_id,
         last_status="unknown",
-        next_check_at=datetime.now(timezone.utc),
+        next_check_at=datetime.now(timezone.utc).replace(tzinfo=None),
         created_by=current_user.id,
     )
     db.add(monitor)
@@ -4693,6 +5090,7 @@ def update_monitor(
         monitor.action_webhook_id = payload.action_webhook_id
     if "action_notification_id" in fields:
         monitor.action_notification_id = payload.action_notification_id
+    lease_reset = False
     if "agent_id" in fields:
         if payload.agent_id is None:
             monitor.agent_id = None
@@ -4700,6 +5098,15 @@ def update_monitor(
             if db.get(ScanAgent, payload.agent_id) is None:
                 raise HTTPException(status_code=404, detail="Agente non trovato")
             monitor.agent_id = payload.agent_id
+        lease_reset = True
+    if "is_enabled" in fields and payload.is_enabled is not None:
+        if payload.is_enabled:
+            lease_reset = True
+    if lease_reset:
+        monitor.locked_by = None
+        monitor.locked_until = None
+        monitor.lease_token = None
+        monitor.next_check_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
     _validate_monitor_refs(
         db,

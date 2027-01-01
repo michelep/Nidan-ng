@@ -36,6 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 (string)($res['data']['role'] ?? 'viewer')
             );
             LangTools::setLocale((string)($res['data']['language'] ?? 'en'));
+            $_SESSION['nidan_show_update_popup'] = 1;
             header('Location: index.php');
             exit;
         }

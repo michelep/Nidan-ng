@@ -122,6 +122,7 @@ def run_monitors(monitors: list[dict[str, Any]], max_workers: int = 8) -> list[d
                     "ok": bool(result.get("ok")),
                     "detail": result.get("detail"),
                     "latency_ms": result.get("latency_ms"),
+                    "lease_token": monitor.get("lease_token"),
                 }
             )
     return results

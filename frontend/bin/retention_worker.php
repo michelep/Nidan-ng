@@ -23,7 +23,7 @@ if (trim($lockFile) === '') {
 
 $rootDir = dirname(__DIR__, 2);
 $backendDir = $rootDir . '/backend';
-$workerScript = $backendDir . '/retention_worker.py';
+$workerScript = $backendDir . '/workers/retention_worker.py';
 if (!is_file($workerScript)) {
     fwrite(STDERR, "[retention] worker Python non trovato: {$workerScript}\n");
     exit(1);

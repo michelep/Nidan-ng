@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.events import emit_event
 from app.core.maintenance import maintenance_context
 from app.models.models import ActionLog, NotificationChannel, NotificationHistory
@@ -58,8 +59,9 @@ def _send_telegram(config: dict[str, Any], text: str) -> tuple[bool, str | None]
         return False, "Configurazione Telegram incompleta (bot_token, chat_id)"
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    timeout = max(0.5, float(getattr(settings, "NOTIFICATION_HTTP_TIMEOUT_SECONDS", 10.0) or 10.0))
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             response = client.post(
                 url,
                 json={
@@ -101,8 +103,9 @@ def _send_webhook(
         signature = hmac.new(secret.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
         headers["X-Nidan-Signature-256"] = f"sha256={signature}"
 
+    timeout = max(0.5, float(getattr(settings, "WEBHOOK_TIMEOUT_SECONDS", 5.0) or 5.0))
     try:
-        with httpx.Client(timeout=5.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             response = client.post(url, content=raw, headers=headers)
         if 200 <= response.status_code < 300:
             return True, None

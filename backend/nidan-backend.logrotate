@@ -1,0 +1,10 @@
+# Example logrotate config for LOG_ENABLE_FILE=true and LOG_DIR=/opt/nidan-ng/backend/logs
+/opt/nidan-ng/backend/logs/nidan-backend.log {
+    daily
+    rotate 14
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su nidan nidan
+}

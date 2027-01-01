@@ -48,17 +48,20 @@ from app.models.models import (
     scan_agent_networks_table,
 )
 from app.monitoring.processor import process_monitor_result
+from app.monitoring.worker import claim_agent_monitors, process_agent_monitor_results
 from app.scanner.change_detector import (
     handle_closed_services_for_host,
     handle_host_presence,
     handle_open_service,
 )
+from app.identity.service import extract_snmp_id
 from app.scanner.host_identity import build_port_signatures, resolve_host_for_observation
 from app.scanner.banner_sanitizer import sanitize_banner
 from app.scanner.host_intel import attach_host_tags, process_nuclei_scan
 from app.scanner.topology import ingest_snmp_result
 from app.scanner.port_parser import resolve_mode_defaults
-from app.scanner.tcp_udp_scanner import _sync_host_technology, expand_targets as expand_scan_targets
+from app.scanner.tcp_udp_scanner import expand_targets as expand_scan_targets
+from app.tech.service import normalize_host_technologies
 
 agent_router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -155,7 +158,11 @@ class HostSnmpDataIn(BaseModel):
 class HostScanResultIn(BaseModel):
     ip_address: str
     hostname: str | None = None
+    fqdn: str | None = None
     mac_address: str | None = None
+    tls_sha256: str | None = None
+    ssh_sha256: str | None = None
+    snmp_id: str | None = None
     open_ports: list[PortObservationIn] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     nuclei_scanned: bool = False
@@ -595,7 +602,7 @@ def agent_heartbeat(
     agent.version = payload.version
     if request.client and request.client.host:
         agent.ip_address = request.client.host
-    agent.last_heartbeat = now
+    agent.last_heartbeat = now.replace(tzinfo=None)
     db.commit()
     return {"ok": True, "agent_name": agent.name, "server_time": now.isoformat()}
 
@@ -775,12 +782,18 @@ def submit_job_results(
             }
             for p in h_in.open_ports
         ]
+        snmp_identity = (h_in.snmp.identity if h_in.snmp is not None else None) or {}
         host, is_new_host, was_up = resolve_host_for_observation(
             db,
             ip_address=h_in.ip_address,
             hostname=h_in.hostname,
             mac_address=h_in.mac_address,
             port_signatures=build_port_signatures(observations),
+            fqdn=h_in.fqdn,
+            tls_sha256=h_in.tls_sha256,
+            ssh_sha256=h_in.ssh_sha256,
+            snmp_id=h_in.snmp_id or extract_snmp_id(snmp_identity),
+            source="agent_ingest",
         )
 
         if job.network_id is not None:
@@ -850,14 +863,6 @@ def submit_job_results(
                     override_daemon_version=p_in.daemon_version,
                     state=p_in.state or "open",
                 )
-                _sync_host_technology(
-                    db=db,
-                    host_id=host.id,
-                    port_id=port_obj.id,
-                    banner=port_obj.banner_raw,
-                    port_number=p_in.port_number,
-                    protocol=p_in.protocol,
-                )
 
             handle_closed_services_for_host(
                 db=db,
@@ -886,6 +891,7 @@ def submit_job_results(
             ingest_snmp_result(db, host=host, snmp=snmp_payload, agent_id=agent.id)
 
         db.flush()
+        normalize_host_technologies(db, host.id)
         run_enrichments_for_host(db, host.id)
 
     result_body = payload.model_dump(mode="json")
@@ -910,6 +916,7 @@ class MonitorResultIn(BaseModel):
     ok: bool
     detail: str | None = None
     latency_ms: int | None = None
+    lease_token: str | None = None
 
 
 class MonitorResultsSubmitRequest(BaseModel):
@@ -921,36 +928,22 @@ def poll_next_monitors(
     agent: ScanAgent = Depends(get_current_agent),
     db: Session = Depends(get_db),
 ):
-    now = datetime.now(timezone.utc)
-    rows = db.execute(
-        select(HostMonitor, Host)
-        .join(Host, Host.id == HostMonitor.host_id)
-        .where(
-            HostMonitor.is_enabled.is_(True),
-            HostMonitor.agent_id == agent.id,
-            or_(HostMonitor.next_check_at.is_(None), HostMonitor.next_check_at <= now),
-        )
-        .order_by(HostMonitor.next_check_at.asc(), HostMonitor.id.asc())
-        .limit(25)
-    ).all()
-
+    claimed = claim_agent_monitors(db, agent)
     monitors = []
-    for monitor, host in rows:
-        interval = max(5, int(monitor.check_interval_seconds or 60))
-        monitor.next_check_at = now + timedelta(seconds=interval)
+    for item in claimed:
         monitors.append(
             {
-                "id": monitor.id,
-                "monitor_type": monitor.monitor_type,
-                "ip_address": host.ip_address,
-                "port": monitor.port,
-                "path": monitor.path,
-                "use_tls": bool(monitor.use_tls),
-                "timeout_seconds": float(monitor.timeout_seconds or 5.0),
+                "id": item["id"],
+                "monitor_type": item["monitor_type"],
+                "ip_address": item["ip_address"],
+                "port": item["port"],
+                "path": item["path"],
+                "use_tls": bool(item["use_tls"]),
+                "timeout_seconds": float(item["timeout_seconds"]),
+                "lease_token": item["lease_token"],
+                "lease_until": item["lease_until"].isoformat() if item.get("lease_until") else None,
             }
         )
-    if monitors:
-        db.commit()
     return {"monitors": monitors}
 
 
@@ -960,20 +953,14 @@ def submit_monitor_results(
     agent: ScanAgent = Depends(get_current_agent),
     db: Session = Depends(get_db),
 ):
-    processed = 0
-    for item in payload.results:
-        monitor = db.get(HostMonitor, item.monitor_id)
-        if monitor is None or monitor.agent_id != agent.id:
-            continue
-        process_monitor_result(
-            db,
-            monitor,
-            {
-                "ok": item.ok,
-                "detail": item.detail,
-                "latency_ms": item.latency_ms,
-            },
-        )
-        processed += 1
-    db.commit()
-    return {"processed": processed}
+    result = process_agent_monitor_results(
+        db,
+        agent,
+        [item.model_dump() for item in payload.results],
+    )
+    return {
+        "processed": int(result.get("processed") or 0),
+        "duplicates": int(result.get("duplicates") or 0),
+        "rejected": int(result.get("rejected") or 0),
+        "errors": int(result.get("errors") or 0),
+    }

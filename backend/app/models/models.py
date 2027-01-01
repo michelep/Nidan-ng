@@ -21,6 +21,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    event,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -280,6 +281,7 @@ class ScanJob(Base):
 class Host(Base):
     __tablename__ = "hosts"
     __table_args__ = (
+        Index("idx_hosts_mac_norm", "mac_norm"),
         Index("idx_hosts_status_criticality", "status", "criticality"),
         Index("idx_hosts_site_status", "site_id", "status"),
         Index("idx_hosts_network_id", "network_id"),
@@ -291,6 +293,7 @@ class Host(Base):
     network_id: Mapped[int | None] = mapped_column(ForeignKey("scan_networks.id", ondelete="SET NULL"), nullable=True)
     device_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
     mac_address: Mapped[str | None] = mapped_column(String(17), nullable=True)
+    mac_norm: Mapped[str | None] = mapped_column(String(12), nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
     hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
     os_guess: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -462,10 +465,14 @@ class NetworkChangeEvent(Base):
 
 class Technology(Base):
     __tablename__ = "technologies"
-    __table_args__ = (UniqueConstraint("name", "vendor", name="uq_technologies_name_vendor"),)
+    __table_args__ = (
+        UniqueConstraint("name", "vendor", name="uq_technologies_name_vendor"),
+        Index("idx_technologies_tech_key", "tech_key"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    tech_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
     vendor: Mapped[str | None] = mapped_column(String(120), nullable=True)
     category: Mapped[str] = mapped_column(
         Enum("os", "web_server", "database", "runtime", "network_service", "other"),
@@ -478,17 +485,45 @@ class Technology(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class TechAlias(Base):
+    __tablename__ = "tech_aliases"
+    __table_args__ = (
+        UniqueConstraint("tech_key", "alias", "regex", name="uq_tech_aliases_key_alias_regex"),
+        Index("idx_tech_aliases_key", "tech_key"),
+        Index("idx_tech_aliases_active", "is_active", "priority"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tech_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    alias: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    regex: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    cpe_prefix: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    vendor: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    category: Mapped[str] = mapped_column(String(32), default="other", nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class HostTechnology(Base):
     __tablename__ = "host_technologies"
     __table_args__ = (
         UniqueConstraint("host_id", "technology_id", "port_id", "detected_version", name="uq_host_tech_port_version"),
+        Index("idx_host_technologies_tech_key", "tech_key"),
+        Index("idx_host_technologies_host_port", "host_id", "port", "proto"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
     port_id: Mapped[int | None] = mapped_column(ForeignKey("ports.id", ondelete="SET NULL"), nullable=True)
+    port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proto: Mapped[str | None] = mapped_column(String(8), nullable=True)
     technology_id: Mapped[int] = mapped_column(ForeignKey("technologies.id", ondelete="RESTRICT"), nullable=False)
+    tech_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
     detected_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    version_norm: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    distro_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source: Mapped[str] = mapped_column(
         Enum("scanner_fingerprint", "banner", "enrichment_plugin", "manual"),
         default="scanner_fingerprint",
@@ -497,8 +532,35 @@ class HostTechnology(Base):
     confidence: Mapped[str] = mapped_column(Enum("high", "medium", "low"), default="medium", nullable=False)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
 
     technology: Mapped["Technology"] = relationship()
+
+
+class HostCveMatch(Base):
+    __tablename__ = "host_cve_matches"
+    __table_args__ = (
+        Index("idx_host_cve_matches_host", "host_id", "status"),
+        Index("idx_host_cve_matches_host_port", "host_id", "port_id"),
+        Index("idx_host_cve_matches_cve", "cve_id"),
+        Index("idx_host_cve_matches_tech_key", "tech_key"),
+        Index("idx_host_cve_matches_kev", "is_kev", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
+    cve_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    tech_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    port_id: Mapped[int | None] = mapped_column(ForeignKey("ports.id", ondelete="SET NULL"), nullable=True)
+    port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proto: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    version_norm: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    distro_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    match_type: Mapped[str] = mapped_column(String(32), default="version_range", nullable=False)
+    confidence: Mapped[str] = mapped_column(String(16), default="medium", nullable=False)
+    is_kev: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="matched", nullable=False)
+    matched_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
 
 
 class CweEntry(Base):
@@ -745,6 +807,11 @@ class NotificationChannel(Base):
 
 class HostMonitor(Base):
     __tablename__ = "host_monitors"
+    __table_args__ = (
+        Index("idx_host_monitors_due_agent", "is_enabled", "agent_id", "next_check_at"),
+        Index("idx_host_monitors_due", "is_enabled", "next_check_at"),
+        Index("idx_host_monitors_lease", "locked_until"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
@@ -779,6 +846,10 @@ class HostMonitor(Base):
     last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     next_check_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_result_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -1094,3 +1165,181 @@ class HostScanObservation(Base):
     open_ports_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
 
+class HostFingerprint(Base):
+    __tablename__ = "host_fingerprints"
+    __table_args__ = (
+        UniqueConstraint("host_id", name="uq_host_fingerprints_host"),
+        Index("idx_host_fingerprints_mac", "mac", "is_mac_randomized"),
+        Index("idx_host_fingerprints_mac_norm", "mac_norm"),
+        Index("idx_host_fingerprints_fqdn", "fqdn_norm"),
+        Index("idx_host_fingerprints_tls", "tls_sha256"),
+        Index("idx_host_fingerprints_ssh", "ssh_sha256"),
+        Index("idx_host_fingerprints_snmp", "snmp_id"),
+        Index("idx_host_fingerprints_ports", "port_sig_hash"),
+        Index("idx_host_fingerprints_fp_hash", "fp_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(
+        ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False
+    )
+    mac: Mapped[str | None] = mapped_column(String(17), nullable=True)
+    mac_norm: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    is_mac_randomized: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    fqdn_norm: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tls_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ssh_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    snmp_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    port_sig_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fp_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class HostMacHistory(Base):
+    __tablename__ = "host_mac_history"
+    __table_args__ = (
+        UniqueConstraint("host_id", "mac_norm", name="uq_host_mac_history_host_mac"),
+        Index("idx_host_mac_history_mac_norm", "mac_norm"),
+        Index("idx_host_mac_history_host_current", "host_id", "is_current"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(
+        ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False
+    )
+    mac: Mapped[str | None] = mapped_column(String(17), nullable=True)
+    mac_norm: Mapped[str] = mapped_column(String(12), nullable=False)
+    is_randomized: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+
+
+class HostIpHistory(Base):
+    __tablename__ = "host_ip_history"
+    __table_args__ = (
+        UniqueConstraint("host_id", "ip", name="uq_host_ip_history_host_ip"),
+        Index("idx_host_ip_history_host_current", "host_id", "is_current"),
+        Index("idx_host_ip_history_ip_current", "ip", "is_current"),
+        Index("idx_host_ip_history_last_seen", "last_seen"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host_id: Mapped[int] = mapped_column(
+        ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False
+    )
+    ip: Mapped[str] = mapped_column(String(45), nullable=False)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class HostIdentityCandidate(Base):
+    __tablename__ = "host_identity_candidates"
+    __table_args__ = (
+        Index("idx_host_identity_candidates_status", "status", "created_at"),
+        Index("idx_host_identity_candidates_source", "source_host_id", "status"),
+        Index("idx_host_identity_candidates_target", "target_host_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_host_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hosts.id", ondelete="SET NULL"), nullable=True
+    )
+    target_host_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hosts.id", ondelete="SET NULL"), nullable=True
+    )
+    score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reasons_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    resolved_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeats"
+    __table_args__ = (
+        UniqueConstraint("worker_name", name="uq_worker_heartbeats_worker_name"),
+        Index("idx_worker_heartbeats_last_ok", "last_ok_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    worker_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    processed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class SystemUpdateCheck(Base):
+    __tablename__ = "system_update_checks"
+    __table_args__ = (
+        UniqueConstraint("repo", "channel", name="uq_system_update_checks_repo_channel"),
+        Index("idx_system_update_checks_checked_at", "checked_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repo: Mapped[str] = mapped_column(String(120), nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), default="stable", nullable=False)
+    current_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    latest_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    release_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    etag: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notified_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(6), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(6), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class UserUpdateDismissal(Base):
+    __tablename__ = "user_update_dismissals"
+    __table_args__ = (
+        UniqueConstraint("user_id", "dismissed_version", name="uq_user_update_dismissals_user_version"),
+        Index("idx_user_update_dismissals_user", "user_id", "dismissed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    dismissed_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    dismissed_at: Mapped[datetime] = mapped_column(DateTime(6), server_default=func.now(), nullable=False)
+
+
+
+_MAC_NORM_RE = __import__("re").compile(r"[^0-9a-f]")
+
+
+def normalize_mac_norm_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    hexchars = _MAC_NORM_RE.sub("", str(value).strip().lower())
+    if len(hexchars) != 12:
+        return None
+    return hexchars
+
+
+@event.listens_for(Host, "before_insert")
+@event.listens_for(Host, "before_update")
+def _sync_host_mac_norm(_mapper, _connection, target: Host) -> None:
+    target.mac_norm = normalize_mac_norm_value(target.mac_address)
+
+
+@event.listens_for(HostFingerprint, "before_insert")
+@event.listens_for(HostFingerprint, "before_update")
+def _sync_fingerprint_mac_norm(_mapper, _connection, target: HostFingerprint) -> None:
+    target.mac_norm = normalize_mac_norm_value(target.mac)

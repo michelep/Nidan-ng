@@ -4,14 +4,14 @@ Nidan-ng is a self-hosted network monitoring, asset inventory, vulnerability tra
 
 It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** database and a lightweight **Python scan agent** to provide a complete operational view of a network without requiring a heavyweight SIEM stack.
 
-- **Version:** `0.0.5`
+- **Version:** `0.0.6`
 - **Author:** Michele "o-zone@zerozero.it" Pinassi
 - **Website:** <https://www.zerozone.it>
 - **License:** GNU General Public License v3.0 (GPL-3.0)
 
 ## Main Features
 
-- **Network inventory:** hosts, open TCP/UDP ports with explicit `open` / `open|filtered` states, port history, detected technologies, tags, notes and assignments; edit/delete for monitored network segments. Service banners are sanitized (safe text or truncated hex preview for binary/non-UTF-8 payloads) with on-demand expansion and non-blocking fingerprint diagnostics for suspicious/conflicting service mappings.
+- **Network inventory:** hosts, open TCP/UDP ports with explicit `open` / `open|filtered` states, port history, normalized detected technologies with per-port CVE/KEV badges, tags, notes and assignments; edit/delete for monitored network segments. Network Nodes supports server/client search by IP, hostname, tag and current/historical MAC (exact or OUI prefix). Service banners are sanitized (safe text or truncated hex preview for binary/non-UTF-8 payloads) with on-demand expansion and non-blocking fingerprint diagnostics for suspicious/conflicting service mappings.
 - **Distributed scanning:** registered scan agents with one-time tokens, heartbeat, job polling, capability reporting and asynchronous result submission.
 - **Multi-network agents & adaptive net-picker:** agents can be assigned to multiple network segments; the PHP/Vanilla JS picker adapts between `list` (<=25 networks), hierarchical `tree` (sites/VLANs) and paginated `remote` search for large inventories, with overlap warnings and persistent assigned chips.
 - **Scan tools:** support for `nmap`, `whatweb`, `nuclei` and Net-SNMP (`snmpbulkwalk`) when available on the agent host.
@@ -24,8 +24,8 @@ It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** da
   `Sites → Networks/VLANs → Infrastructure topology → Endpoint clusters`.
   Includes heatmap view, filters, search, overlays, blast radius and node/edge detail panels.
 - **Operational Summary dashboard:** actionable unacknowledged events, open ports, vulnerabilities, node distribution, top services, active IPs and needs-attention panel.
-- **Vulnerability management:** NVD CVE/CWE and CISA KEV feed synchronization with explicit KEV flag/due date/ransomware metadata, technology/version matching, host findings and status workflow.
-- **Threat intelligence UI:** paginated/filterable CVE feed (text search, severity, KEV-only, technology/CWE filters), sorting by CVSS v3/severity/date, KEV badges, expandable CVE details, tracked-technology management with empty states and host drill-down from `host_technologies`.
+- **Vulnerability management:** NVD CVE/CWE and CISA KEV feed synchronization with explicit KEV flag/due date/ransomware metadata, alias/CPE-aware normalized technology matching, backport-aware `needs_review` and suspicious-fingerprint `unverified` states, host findings and status workflow.
+- **Threat intelligence UI:** paginated/filterable CVE feed (text search, severity, KEV-only, normalized Technology key/CWE filters), sorting by CVSS v3/severity/date, KEV badges, expandable CVE details, tracked-technology management with empty states and host drill-down from `host_technologies`.
 - **Active monitoring:** ping, TCP and HTTP monitors with thresholds, history and actions (webhook or notification channel).
 - **Notification channels:** email (SMTP), Telegram and webhook channels with per-channel criticality filters, minimum severity, overrides and delivery-mode settings. Mail channels can fall back to the global backend SMTP configuration in `.env`.
 - **Webhooks:** event subscriptions with optional HMAC-SHA256 signatures.
@@ -34,11 +34,15 @@ It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** da
 - **ACL and users:** local and LDAP authentication, active users, groups, per-feature read/write ACL rules and explicit `Unauthorized` page handling.
 - **Dark responsive UI:** English/Italian language selector, accessible controls and modals.
 - **Audit log:** paginated action/event/notification/scan log with filters by action, user and entity type, colored action badges and compact paginated table.
-- **Host detail cockpit:** operational header with KPI strip, `Overview` / `Security & Vulns` / `Activity & Changes` / `Diagnostics` shareable tabs, deduplicated MAC/fingerprint, tech-tag grouping, maintenance badges, `Forget node` with confirmation/audit, and a 24h/48h uptime widget with flap/latency KPIs, accessible tooltips and drill-down into activity checks/events.
+- **Host detail cockpit:** operational header with KPI strip, `Overview` / `Security & Vulns` / `Activity & Changes` / `Diagnostics` shareable tabs, deduplicated MAC/fingerprint, `DHCP moved` badge and IP/MAC identity history, Admin-only identity candidate merge/reject, tech-tag grouping, normalized technology table (tech key/version/distro) with per-port CVE/KEV badges linking to filtered Intel feeds, TLS certificate card, maintenance badges, `Forget node` with confirmation/audit, and a 24h/48h uptime widget with flap/latency KPIs, accessible tooltips and drill-down into activity checks/events.
 - **On-demand LLM risk analysis:** node-detail panel supporting OpenWebUI (Local/Cloud), Google Gemini and Anthropic Claude, with deterministic redacted context building, token pruning/caps, `prompt_hash` MariaDB cache, explicit refresh, external-endpoint confirmation, structured output (`risk_delta`, `correlations`, `quick_wins`, `blind_spots`), copy/export JSON and no automatic calls on ingest/page load.
 - **Daily Digest (opt-in):** per-user daily email digest disabled by default, configurable delivery time/timezone/severity/scope/flags in Preferences, ACL-filtered content, maintenance/KEV sections, multipart HTML/plain template with dark header and CID-embedded local logo, `Send test digest` rate limiting, idempotent delivery audit and CLI worker with lock/dry-run.
 - **Data Retention & System Health:** dedicated System Health page (separate from Import / Export) with ACL-protected retention policies for `monitor_checks`, `port_history`, `action_logs` and `notification_history`, rollup retention for monitoring checks, dry-run preview, async manual runs, run history, batch CLI worker with lock, database/disk telemetry with TTL cache, configurable thresholds/trend and backup/restore guardrails.
 - **TLS certificate monitoring:** periodic CLI worker verifies HTTPS endpoints with SNI, local CA bundle support (PKI/air-gapped), expiry/hostname/chain status, certificate-change/alert audit logs, host detail TLS card, Daily Digest TLS alerts and compact LLM context metadata.
+- **GitHub update notifications:** locked CLI worker checks releases through a MariaDB cache with TTL/ETag and `releases/latest` → `tags` fallback; no GitHub calls from login/web pages. ACL `updates` controls System Health status and "Check now", a one-shot login popup shows available versions with per-user dismiss, and admin Daily Digest includes the notice once per version.
+- **DHCP-aware host identity & IP reconciliation:** strong/medium/weak fingerprint signals in `host_fingerprints`, `host_ip_history` and `host_identity_candidates`; strong unique matches move the existing `host_id` and log the move, while weak/conflicting matches create Admin-reviewed candidates instead of silent merges. Same-IP MAC/certificate swaps are flagged, Node detail shows IP history, `DHCP moved` badge and candidate merge/reject (Admins + CSRF), and Daily Digest reports swap notices.
+- **Technology normalization & CVE/KEV matching:** alias/regex rules normalize banners/daemons into canonical `tech_key` + CPE/version/distro; normalized host technologies and per-port `host_cve_matches` support backport-aware `needs_review`, suspicious-fingerprint `unverified`, filtered Technology dropdown in Intel feeds and per-port CVE/KEV badges on Node detail.
+- **MAC address search:** Network Nodes searches IP, hostname, tags and MAC addresses; MAC input accepts `:`/`-`/`.`/plain hex (lowercased) with exact full MAC or OUI prefix >=4 hex; indexed `mac_norm` columns on `hosts`/`host_fingerprints` and `host_mac_history` enable current/historical matching without leading-wildcard LIKE, with Historical MAC/Randomized indicators and `tabular-nums` display.
 - **Grouped NOC sidebar:** collapsible ACL-aware navigation groups (`Operations`, `Inventory & Map`, `Security & Vulns`, `Changes & Ops`, `Reporting & Admin`), active-group pinning, `localStorage` persistence, quick filter (`/` shortcut), compact rail mode and responsive behavior while keeping existing routes/URLs unchanged.
 
 ## Architecture
@@ -46,17 +50,22 @@ It combines a **FastAPI** backend, a **PHP** web console, a **MariaDB/MySQL** da
 ```text
 nidan-ng/
 ├── backend/          FastAPI application, SQLAlchemy models, background loops, installer
-│   ├── app/          API routers, models, scanner, monitoring, notifications, retention, LLM, digest
-│   ├── sql/          Main schema (schema_nidan.sql) and incremental migrations (0009–0021)
+│   ├── app/          API routers, models, scanner, identity/tech services, monitoring, notifications, retention, LLM, digest
+│   ├── sql/          Main schema (schema_nidan.sql) and incremental migrations (0009–0027)
 │   ├── install.py    Database bootstrap / migration / admin management CLI
-│   ├── retention_worker.py  Data Retention CLI worker (batches, rollup, dry-run, lock)
-│   ├── digest_worker.py     Daily Digest CLI worker (timezone, ACL, dry-run, lock)
-│   ├── tls_worker.py        TLS/SSL certificate verification worker (SNI, PKI, dry-run, lock)
+│   ├── workers/     CLI workers (run via cron/systemd or from API actions)
+│   │   ├── retention_worker.py  Data Retention CLI worker (batches, rollup, dry-run, lock)
+│   │   ├── digest_worker.py     Daily Digest CLI worker (timezone, ACL, dry-run, lock)
+│   │   ├── tls_worker.py        TLS/SSL certificate verification worker (SNI, PKI, dry-run, lock)
+│   │   ├── update_check_worker.py GitHub release update-check worker (TTL cache, ETag, dry-run, lock)
+│   │   ├── identity_reconcile_worker.py DHCP-aware host fingerprint/IP reconciliation worker (backfill, candidates, dry-run, lock)
+│   │   ├── tech_normalize_worker.py Technology banner/daemon normalization + CVE/KEV match worker (backfill, dry-run, lock)
+│   │   └── monitor_worker.py    Active monitoring tick/loop worker (leases, failover, dry-run, lock)
 │   └── requirements.txt
 ├── frontend/         PHP web console
 │   ├── public/       Web root (index.php, login.php, JS/CSS/assets)
 │   ├── src/          API client, session auth, views, i18n helpers
-│   ├── bin/          CLI wrappers (retention_worker.php, tls_worker.php)
+│   ├── bin/          CLI wrappers (retention_worker.php, tls_worker.php, update_check_worker.php, identity_reconcile_worker.php, tech_normalize_worker.php)
 │   ├── lang/         Italian and English dictionaries
 │   └── composer.json
 ├── agent/            Python distributed scan agent
@@ -217,6 +226,39 @@ Useful backend configuration variables:
 | `RETENTION_DISK_WARNING_FREE_PERCENT` / `RETENTION_DISK_CRITICAL_FREE_PERCENT` | Disk free percentage thresholds | `15` / `5` |
 | `RETENTION_DISK_WARNING_FREE_GB` / `RETENTION_DISK_CRITICAL_FREE_GB` | Disk free GB thresholds | `20` / `5` |
 | `RETENTION_BACKUP_IMPORT_MAX_GB` | Maximum allowed backup restore payload size | `5` GB |
+
+#### Update check configuration
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `UPDATE_CHECK_ENABLED` | Enable GitHub update checks (web login only reads DB cache) | `true` |
+| `UPDATE_CHECK_REPO` | GitHub repository in `owner/repo` format | `michelep/Nidan-ng` |
+| `UPDATE_CHECK_CHANNEL` | `stable`, `prerelease` or `tags` | `stable` |
+| `UPDATE_CHECK_TTL_HOURS` | Cache TTL before the worker contacts GitHub | `24` |
+| `UPDATE_CHECK_TIMEOUT_SEC` | GitHub HTTP timeout seconds | `5` |
+| `GITHUB_TOKEN` | Optional GitHub token for higher API rate limits (env only) | empty |
+
+#### Logging, DB pool and monitoring reliability configuration
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `LOG_LEVEL` | Backend root log level | `INFO` |
+| `LOG_ENABLE_FILE` | Also write rotating file under `LOG_DIR` (stderr/journald always enabled) | `false` |
+| `LOG_FILE_NAME` | Rotating log file name | `nidan-backend.log` |
+| `LOG_ROTATE_MAX_BYTES` / `LOG_ROTATE_BACKUP_COUNT` | Rotating file size/backups | `20000000` / `5` |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT` | SQLAlchemy pool sizing and checkout timeout | `5` / `10` / `30` |
+| `DB_POOL_RECYCLE_SECONDS` / `DB_CONNECT_TIMEOUT_SECONDS` | Recycle and PyMySQL connect timeout | `1800` / `10` |
+| `MONITOR_POLL_SECONDS` | Backend monitor loop interval | `10` |
+| `MONITOR_BATCH_SIZE` / `MONITOR_MAX_CONCURRENCY` | Due monitor batch and bounded check concurrency | `200` / `16` |
+| `MONITOR_LEASE_SECONDS` / `MONITOR_RETRY_SECONDS` | Lease expiry and failed-claim retry delay | `120` / `15` |
+| `MONITOR_AGENT_POLL_LIMIT` | Max monitors claimed per agent poll | `100` |
+| `MONITOR_AGENT_OFFLINE_SECONDS` / `MONITOR_AGENT_OVERDUE_SECONDS` | Failover thresholds for agent-bound monitors | `90` / `120` |
+| `MONITOR_AGENT_FAILOVER_ENABLED` / `MONITOR_AGENT_FAILOVER_ALERT_ENABLED` | Backend fallback for unavailable agents and audit alert | `true` / `true` |
+| `WEBHOOK_QUEUE_MAXSIZE` / `WEBHOOK_WORKERS` | Bounded webhook queue/workers | `500` / `4` |
+| `WEBHOOK_TIMEOUT_SECONDS` / `WEBHOOK_MAX_RETRIES` / `WEBHOOK_RETRY_BACKOFF_SECONDS` | Webhook delivery timeout/retry | `5` / `1` / `1` |
+| `NOTIFICATION_QUEUE_MAXSIZE` / `NOTIFICATION_WORKERS` | Bounded async monitor notification queue/workers | `200` / `2` |
+| `NOTIFICATION_HTTP_TIMEOUT_SECONDS` | Telegram/notification HTTP timeout | `10` |
+| `FEED_SYNC_HOST_BATCH_SIZE` | Host enrichment batch size/commit cadence during CVE/KEV sync | `200` |
 
 #### TLS/SSL certificate monitoring configuration
 
@@ -440,22 +482,65 @@ The analysis panel lives in **Host detail → Security & Vulns** and is never in
 - Emails use a dark `#0b1524` header with cyan-blue accents, `tabular-nums` KPIs, strict HTML escaping, localized EN/IT copy, opt-out footer and the Nidan-ng logo embedded inline via CID (`nidan-logo@nidan-ng`) from local disk.
 - Global SMTP configuration lives in `backend/.env` and supports authenticated SSL, STARTTLS (`tls`), plain (`none`), TLS verification and sanitized errors with no credential dumps.
 - `Send test digest` is rate-limited per user; the result of the latest test and daily delivery is shown in Preferences.
-- `backend/digest_worker.py` evaluates each user's timezone/delivery time, uses a non-blocking lock (`/tmp/nidan-digest.lock` by default), enforces one delivery per `(user_id, digest_date)` via unique constraint, supports `--dry-run` (validates SMTP without sending) and returns `ok`/`partial`/`failed` states. Example cron entry:
+- `backend/workers/digest_worker.py` evaluates each user's timezone/delivery time, uses a non-blocking lock (`/tmp/nidan-digest.lock` by default), enforces one delivery per `(user_id, digest_date)` via unique constraint, supports `--dry-run` (validates SMTP without sending) and returns `ok`/`partial`/`failed` states. Example cron entry:
 
 ```bash
-*/15 * * * * cd /opt/nidan-ng/backend && .venv/bin/python digest_worker.py --json
+*/15 * * * * cd /opt/nidan-ng/backend && .venv/bin/python workers/digest_worker.py --json
 ```
 
 ## TLS/SSL Certificate Monitoring
 
-- Worker `backend/tls_worker.py` (or `frontend/bin/tls_worker.php` lock wrapper) finds open TCP HTTPS candidates from `ports` (common HTTPS ports or `https`/`ssl`/`tls` service/daemon names) and runs TLS handshakes with SNI using strict timeouts and a configurable local CA bundle (`TLS_CA_BUNDLE_PATH`) for internal PKI/air-gapped environments; no CRL/OCSP online dependency.
+- Worker `backend/workers/tls_worker.py` (or `frontend/bin/tls_worker.php` lock wrapper) finds open TCP HTTPS candidates from `ports` (common HTTPS ports or `https`/`ssl`/`tls` service/daemon names) and runs TLS handshakes with SNI using strict timeouts and a configurable local CA bundle (`TLS_CA_BUNDLE_PATH`) for internal PKI/air-gapped environments; no CRL/OCSP online dependency.
 - Metadata is stored in `host_tls_certificates` (unique per `(host_id, port, sni_host)`, indexed by `(not_after, status)`) with subject/issuer CN, `serial_sha256`, TLS version/cipher, validity dates, `days_remaining`, self-signed/chain/hostname flags, `status` (`ok`/`warning`/`critical`/`expired`/`error`), sanitized `last_error` and `checked_at`.
 - Worker runs in batches with non-blocking lock, structured `ActionLog` events (`host.tls_alert`, `host.tls_certificate_changed`, `host.tls_recovered`) and `--dry-run` (read-only checks, no DB/log writes). Maintenance windows and configured exclusions suppress alerts only; real certificate state is still read and stored.
 - Host detail **Security & Vulns** shows a compact TLS card with badges, days remaining/expiry (`tabular-nums`), issuer, SNI/port, TLS/cipher, flags and last check. TLS alerts also appear in Daily Digest (ACL/scope/maintenance-aware) and as compact metadata in the LLM risk context builder. Example cron entry:
 
 ```bash
-30 4 * * * cd /opt/nidan-ng/backend && .venv/bin/python tls_worker.py --json
+30 4 * * * cd /opt/nidan-ng/backend && .venv/bin/python workers/tls_worker.py --json
 ```
+
+## Monitoring Reliability, Leases and Logging
+
+- Background loops (`monitor`, `scan_scheduler`, `intel_sync`, `report_scheduler`) run under an asyncio supervisor with done-callback logging, automatic restart on task failure and persistent `worker_heartbeats` rows (`last_run_at`, `last_ok_at`, `last_error`, `processed_count`, `duration_ms`). System Health shows ACL-gated heartbeat state/staleness.
+- Monitor scheduling uses atomic leases on `host_monitors` (`locked_by`, `locked_until`, `lease_token`, `last_result_token`) with composite indexes for due selection and stale-lease recovery. `next_check_at` advances only after execution (drift-minimizing cadence); checks run with bounded concurrency outside the claim transaction. Agent result submission is idempotent via optional `lease_token` and retries safely after network loss.
+- Agent-bound monitors fail over to backend execution when the agent is missing/inactive/offline or the monitor is overdue beyond `MONITOR_AGENT_OFFLINE_SECONDS` / `MONITOR_AGENT_OVERDUE_SECONDS` (configurable, with `monitor.agent_failover` audit event); `agent_id` is preserved so the agent can resume when healthy.
+- `backend/workers/monitor_worker.py` provides a CLI one-shot/loop worker with `--dry-run` reporting due counts, failover candidates, active/stale leases and batch timing without DB writes. Backend logging writes structured stderr/journald always and optionally a rotating file in `LOG_DIR` (fallback with warning if unwritable; see `backend/nidan-backend.logrotate`). Webhook and notification dispatch use bounded queues with explicit rejection/backpressure, timeouts and retries; feed sync host enrichment is committed in bounded batches.
+
+## MAC Address Search and Historical Matching
+
+- `hosts.mac_norm`, `host_fingerprints.mac_norm` (12 lowercase hex chars) and `host_mac_history` are created/backfilled by migration `0027_mac_search.sql`; `mac_norm` columns and history index are indexed. ORM events keep `mac_norm` synchronized when host/fingerprint MACs change, and identity reconciliation records old/new MAC history on swaps and merges.
+- API `GET /api/v1/hosts?q=...` accepts `tag`, `status`, `q` and preserves `hosts` ACL. MAC input normalization strips `:`, `-`, `.` and spaces, lowercases hex, supports exact 12-hex matching or OUI prefixes of 4-11 hex chars using indexed prefix conditions (`mac_norm LIKE 'prefix%'`, no leading wildcard). It searches current `hosts`/`host_fingerprints` MACs, `host_mac_history` current/historical records and `host.identity_swap` audit-log old/new MACs as fallback; IP/hostname/tag text search remains available and combines with status/tag filters.
+- Network Nodes UI keeps client-side search plus a GET search form; rows include searchable MAC/history records, show a `tabular-nums` MAC column, a subtle `Historical MAC` badge when the match is historical and a `Randomized` badge for locally-administered/randomized MACs. Table overflow is contained in a horizontal-scroll wrapper for narrow screens; EN/IT labels included.
+
+## Technology Normalization and CVE/KEV Matching
+
+- Banner/daemon normalization runs in the ingest/enrichment path and in the locked CLI worker (`tech_normalize_worker.py`), never during page rendering. `tech_aliases` stores regex/alias rules -> canonical `tech_key`, optional vendor/category and `cpe_prefix`; normalized fields on `host_technologies` are `port`, `proto`, `tech_key`, `version_norm`, `distro_tag`, `confidence`, `last_seen` (legacy `technology_id`, `detected_version`, source/first/last_seen remain populated for compatibility).
+- CPE/version extraction supports common daemon banners (OpenSSH `9.2p1`, Apache `2.4.62`, Nginx, Samba, MariaDB/MySQL, PostgreSQL, Redis, PHP, BIND, etc.); distro tags detect `debian`, `ubuntu`, `centos`, `rhel`, `fedora`, `alpine`, `suse`, `arch` and package suffixes (`+deb12u2`/`ubuntu`). Unversioned suspicious matches are marked `unverified`.
+- `host_cve_matches` (host_id, cve_id, tech_key, port/port_id/proto, version_norm, distro_tag, match_type, confidence, is_kev, status, matched_at) is rebuilt by the CVE matcher enrichment. Rules:
+  - Non-distro version range overlap -> `status=matched`, `confidence=high` (confirmed `HostVulnerability` created).
+  - Distro-packaged version overlapping a vulnerable range -> `status=needs_review`, `match_type=backport_overlap`, `confidence=medium` (no hard false-positive vulnerability).
+  - Suspicious fingerprint (`analyze_host_ports` warning) -> `status=unverified`, `match_type=unverified_fingerprint`, `confidence=low`.
+  - `open|filtered` UDP ports without daemon are skipped for normalization/CVE matching.
+- Feed sync maps NVD CPE URIs/aliases through `tech_aliases.cpe_prefix` to canonical Technologies (e.g. Apache `http_server` -> `apache`, Samba `samba` -> `samba`), and CISA KEV flags flow into `host_cve_matches.is_kev`. Intel CVE & CWE Feeds expose normalized `tech_key` values in the Technology filter (`cve_tech=openssh` or legacy numeric id) and support `kev_only=1`.
+- Node detail ports show `CVE n` / `KEV n` badges (`tabular-nums`) linking to the filtered Intel view (links respect `intel` ACL; badges remain visible without intel read), plus `Da revisionare` / `Non verificato` counts and normalized tech key/version/distro in detected technologies. Example worker cron: `cd /opt/nidan-ng/backend && .venv/bin/python workers/tech_normalize_worker.py --json` (`--dry-run`, `--host-id`, `--batch-size`, lock wrapper `frontend/bin/tech_normalize_worker.php`).
+- Migration `0026_tech_cve_matching.sql` creates `tech_aliases`, `host_cve_matches`, adds `technologies.tech_key` and normalized `host_technologies` columns/indexes with seeded common technology aliases/CPE prefixes.
+
+## DHCP-Aware Host Identity and IP Reconciliation
+
+- Signals are stored in `host_fingerprints` (`host_id`, `mac`, `is_mac_randomized`, `fqdn_norm`, `tls_sha256`, `ssh_sha256`, `snmp_id`, `port_sig_hash`, `fp_hash`, `updated_at`). Strong signals are non-randomized MAC, SSH key, TLS certificate `serial_sha256` and SNMP identity; medium is normalized FQDN/PTR/mDNS (`.local` and trailing dot normalized); weak is port/banner signature and randomized MAC.
+- Scoring weights: strong MAC/SSH `100`, TLS serial `95`, SNMP ID `90`, medium FQDN `45`, weak port signature `20`, randomized MAC `5` (capped at `100`). Only a **single unambiguous strong match** automatically moves `host_id` to the observed IP, records `host_ip_history` (`first_seen`/`last_seen`/`is_current`) and writes `host.ip_move` to `action_logs`. Any medium/weak match, multiple strong matches or strong conflict creates a separate host + `host_identity_candidates` row (`pending`) for Admin review — ambiguous duplicates are never merged silently.
+- Same-IP MAC change or TLS certificate serial change is logged as `host.identity_swap` (`MAC swap`/`Cert swap`) and included in Daily Digest for users with `hosts` ACL/scope. A same-IP MAC matching another known host queues a conflict candidate without overwriting the current host.
+- Admin-only merge/reject endpoints (`POST /api/v1/hosts/identity/candidates/{id}/merge|reject`, `require_admin`) are mirrored in Node detail with CSRF forms. Merge keeps the target `host_id` stable, adopts the newer observed IP for duplicate candidates, transfers data/history/notes/ports/TLS/events, marks the candidate `merged` and deletes the source; reject marks it `rejected`.
+- Node detail shows fingerprint signals, IP history table, `DHCP moved` badge, pending candidates, swap notices and Admin merge/reject actions. Working data may be reconciled by ingest (`resolve_host_for_observation`) and by the locked CLI worker: `cd /opt/nidan-ng/backend && .venv/bin/python workers/identity_reconcile_worker.py --json` (supports `--dry-run`, `--host-id`, `--batch-size`, lock via `frontend/bin/identity_reconcile_worker.php`).
+- Migration `0025_host_identity.sql` creates `host_fingerprints`, `host_ip_history` and `host_identity_candidates` with indexes for lookups up to ~10k hosts; no external network calls are performed by the reconciliation service.
+
+## Update Notifications
+
+- `backend/workers/update_check_worker.py` (or `frontend/bin/update_check_worker.php` lock wrapper) is the only component that calls the GitHub API; it stores the result in `system_update_checks` with per-repo/channel TTL, ETag/304 handling, timeout/error sanitization and `releases/latest` → `tags` fallback. Run it periodically (for example hourly; TTL prevents unnecessary GitHub calls).
+- The web login flow never contacts GitHub: successful login schedules a one-shot popup on the next console load, which reads cached status through `GET /api/v1/system/update` (ACL `updates`). The popup shows current → latest version, a safe `https://github.com/...` release link, a System Health link and a CSRF-protected "Dismiss" action stored per user/version in `user_update_dismissals`.
+- **System Health** shows cached update status, last check/error, stale-cache badge and a CSRF-protected **Check now** action (`POST /api/v1/system/update/check`, ACL `updates` write) that launches the locked worker asynchronously. The page is accessible with either `retention` or `updates` ACL.
+- Admin Daily Digest recipients receive the update notice once per version; after a successful digest send `system_update_checks.notified_version` is updated so subsequent digests deduplicate it. Example cron entry: `17 * * * * cd /opt/nidan-ng/backend && .venv/bin/python workers/update_check_worker.py --json >> /var/log/nidan-update-check.log 2>&1`.
+- No automatic download or installation is performed; operators review the GitHub release manually.
 
 ## Data Retention and System Health
 
@@ -468,10 +553,10 @@ Data Retention is managed in the dedicated **System Health** page (separate from
   - `notification_history`: raw `90` days, `delete`.
 - Rollups for monitoring checks aggregate daily per host/monitor counts and latency stats in `monitor_checks_rollups`; historical tables are never purged synchronously in web requests or ingest.
 - Dry-run computes counts without deleting; `Run now` spawns the CLI worker asynchronously. The UI shows policy status, last deletion counts and run history.
-- CLI worker `backend/retention_worker.py` (or `frontend/bin/retention_worker.php` wrapper) runs in small commit batches with a non-blocking lock, supports `--dry-run`, `--dataset`, `--batch-size`, `--max-batches`, `--json`, and returns `ok`/`partial`/`failed` without masking errors. Example cron entry:
+- CLI worker `backend/workers/retention_worker.py` (or `frontend/bin/retention_worker.php` wrapper) runs in small commit batches with a non-blocking lock, supports `--dry-run`, `--dataset`, `--batch-size`, `--max-batches`, `--json`, and returns `ok`/`partial`/`failed` without masking errors. Example cron entry:
 
 ```bash
-0 3 * * * cd /opt/nidan-ng/backend && .venv/bin/python retention_worker.py --json
+0 3 * * * cd /opt/nidan-ng/backend && .venv/bin/python workers/retention_worker.py --json
 ```
 
 - **System Health telemetry** (cached with TTL `120s` default) reports database size, top tables from `information_schema.TABLES` (`DATA_LENGTH + INDEX_LENGTH` plus `DATA_FREE` reclaimable space), table count, trend from previous snapshot, and free/used space on deduplicated mounts for MariaDB datadir (`SELECT @@datadir`), backup/export path and log path.
@@ -506,14 +591,14 @@ Groups with no ACL-authorized items are hidden automatically; the active page's 
    - **Dashboard** — Operational Summary, host distribution, top services, active IPs.
    - **Network Map** — sites, networks/VLANs, L2/L3 topology, endpoint clusters, overlays and search.
    - **Eventi di Rete** — event history with ACK actions for events requiring acknowledgement.
-   - **Nodi di Rete** / node detail — operational cockpit with Overview/Security/Activity/Diagnostics tabs, ports, history, uptime 24h/48h, technologies, vulnerabilities, on-demand LLM risk analysis, notes, tags, criticality and Forget node.
+   - **Nodi di Rete** / node detail — IP/hostname/tag/MAC search (exact/OUI/historical, `DHCP moved`), operational cockpit with Overview/Security/Activity/Diagnostics tabs, ports with CVE/KEV badges, normalized technologies, history, uptime 24h/48h, vulnerabilities, on-demand LLM risk analysis, identity candidates, notes, tags, criticality and Forget node.
    - **Service Tag Cloud** — detected services as interactive bubbles.
-   - **Vulnerabilities**, **CVE / CWE / KEV / Tech**, **Change Management**.
+   - **Vulnerabilities**, **CVE / CWE / KEV / Tech** (normalized Technology filter, KEV-only, backport `needs_review`), **Change Management**.
    - **Monitoring**, **Notifications**, **Webhook**.
-   - **Users, Groups & ACL** — active users, groups, group assignment and per-feature ACL rules (including `retention` and `llm`).
+   - **Users, Groups & ACL** — active users, groups, group assignment and per-feature ACL rules (including `retention`, `llm` and `updates`).
    - **Report Esecutivi** — generate/download executive reports and manage report schedules.
    - **Finestre di Manutenzione** — schedule mute windows, overlap checks, early termination and suppression status.
-   - **System Health** — Data Retention policies/dry-run/run history and DB/disk telemetry.
+   - **System Health** — Data Retention policies/dry-run/run history, DB/disk telemetry and GitHub update status/check-now.
    - **Preferences → Daily Digest** — enable/configure opt-in digest and send a rate-limited test email.
    - **Logs** — paginated audit trail with action badges and filters.
 
@@ -524,7 +609,7 @@ Groups with no ACL-authorized items are hidden automatically; the active page's 
 | Dashboard | Operational Summary KPIs, node distribution, active IPs, top services, needs attention |
 | Network Map | Hierarchical interactive map: Sites → Networks/VLANs → Infrastructure → Endpoint clusters |
 | Events | Network events, search, unacknowledged-only filter, pagination and ACK |
-| Hosts / Node details | Operational cockpit: KPIs, tabs Overview/Security/Activity/Diagnostics, sanitized ports/banners, uptime 24h/48h, LLM risk analysis, tags, notes, assignments, vulnerabilities, topology and Forget node |
+| Hosts / Node details | IP/hostname/tag/MAC search with Historical MAC/Randomized indicators; operational cockpit with KPIs, Overview/Security/Activity/Diagnostics tabs, sanitized ports/banners with CVE/KEV badges, normalized technologies, IP/MAC history, identity candidates, uptime 24h/48h, TLS card, LLM risk analysis, tags, notes, assignments, vulnerabilities, topology and Forget node |
 | Service Tag Cloud | Detected services and hosts by service |
 | Networks | Scan network segments, manual scan jobs, edit/delete networks, paginated scan history (15 per page) |
 | Schedules | Scan schedules (manual / interval / cron), edit, pause/resume, run now |
@@ -532,14 +617,14 @@ Groups with no ACL-authorized items are hidden automatically; the active page's 
 | Monitoring | Active ping/TCP/HTTP monitors and checks |
 | Notifications | Notification channels, criticality filters and history |
 | Vulnerabilities | Open findings and status workflow |
-| Intel | Filterable/sortable CVE/CWE/KEV feed, KEV badges, tracked technologies and host drill-down |
+| Intel | Filterable/sortable CVE/CWE/KEV feed with normalized Technology keys, KEV badges, tracked technologies and host drill-down |
 | Changes | Change requests and drift verification |
 | Maintenance Windows | Mute rules/maintenance windows for notifications and actionable ACK |
 | Contacts & Groups | Contacts, functional contact groups and member drill-down |
 | Webhooks | Event webhook subscriptions and delivery state |
 | Executive Reports | On-demand/scheduled executive reports, history, downloads and notification delivery |
-| System Health | Data Retention policies/dry-run/run history, DB size/top-table/disk telemetry and thresholds (separate from Import / Export) |
-| Users, Groups & ACL | Active users, groups, membership, feature read/write rules (including `retention`, `llm`) |
+| System Health | Data Retention policies/dry-run/run history, DB size/top-table/disk telemetry and thresholds (separate from Import / Export) and GitHub update check status |
+| Users, Groups & ACL | Active users, groups, membership, feature read/write rules (including `retention`, `llm`, `updates`) |
 | Logs | Paginated action/event/audit log with filters, search and colored action badges |
 | Preferences | Email, password, UI language and opt-in Daily Digest configuration/test |
 
@@ -547,10 +632,11 @@ Groups with no ACL-authorized items are hidden automatically; the active page's 
 
 Features are protected with read/write ACL rules per group. Default `Admins` group has full access. Features include:
 
-`dashboard`, `network_map`, `reports`, `networks`, `schedules`, `agents`, `hosts`, `contacts_groups`, `vulnerabilities`, `changes`, `maintenance`, `intel`, `logs`, `webhooks`, `monitoring`, `notifications`, `users`, `retention`, `llm`.
+`dashboard`, `network_map`, `reports`, `networks`, `schedules`, `agents`, `hosts`, `contacts_groups`, `vulnerabilities`, `changes`, `maintenance`, `intel`, `logs`, `webhooks`, `monitoring`, `notifications`, `users`, `retention`, `llm`, `updates`.
 
 - Sidebar groups and entries are hidden when the user cannot read the corresponding feature; empty groups are omitted automatically.
-- `retention` controls System Health/Data Retention; `llm` controls on-demand LLM assessment APIs/panel. Both are seeded read/write for `Admins`.
+- `retention` controls System Health/Data Retention; `llm` controls on-demand LLM assessment APIs/panel; `updates` controls System Health update status/login popup/check-now. All are seeded read/write for `Admins`.
+- Identity candidate merge/reject endpoints are Admin-only (`require_admin`) and CSRF-protected in Node detail; Intel CVE/KEV filtered links respect `intel` read ACL while host-detail badges remain readable without Intel access.
 - Direct access to a forbidden page returns HTTP `403` with an `Unauthorized` error.
 - API endpoints enforce the same ACL rules server-side.
 - Group ACL configuration is edited from **Users, Groups & ACL → group Edit modal**.
@@ -561,11 +647,15 @@ Features are protected with read/write ACL rules per group. Default `Admins` gro
 - Back up the MariaDB database regularly (`mysqldump` or physical snapshots).
 - Back up `backend/.env` securely (contains JWT, optional SNMP encryption keys, LLM API keys and SMTP credentials). Never commit it.
 - **Import / Export** is intended for JSON backup/restore and configuration snapshots; restore is guarded by a configurable maximum file size and disk-space warnings from System Health telemetry. Retention is managed separately in **System Health**.
-- Scheduled maintenance jobs:
-  - `backend/digest_worker.py` — daily digest delivery (cron/systemd timer, lock file, `--dry-run` SMTP validation).
-  - `backend/retention_worker.py` or `frontend/bin/retention_worker.php` — batched retention/rollup worker (lock file, `--dry-run`, `partial/failed` status).
-  - `backend/tls_worker.py` or `frontend/bin/tls_worker.php` — periodic TLS certificate verification (SNI, PKI bundle, lock, `--dry-run`, batch).
-  - Enable cron/systemd timers manually according to your deployment; both workers are idempotent and safe against overlapping runs.
+- Scheduled maintenance jobs (ready-to-copy Alpine/BusyBox crontab: `deploy/crontabs/nidan-ng`):
+  - `backend/workers/digest_worker.py` — daily digest delivery (cron/systemd timer, lock file, `--dry-run` SMTP validation).
+  - `backend/workers/retention_worker.py` or `frontend/bin/retention_worker.php` — batched retention/rollup worker (lock file, `--dry-run`, `partial/failed` status).
+  - `backend/workers/tls_worker.py` or `frontend/bin/tls_worker.php` — periodic TLS certificate verification (SNI, PKI bundle, lock, `--dry-run`, batch).
+  - `backend/workers/update_check_worker.py` or `frontend/bin/update_check_worker.php` — periodic GitHub release check (TTL cache, ETag/304, fallback tags, lock, `--dry-run`, `--force`).
+  - `backend/workers/identity_reconcile_worker.py` or `frontend/bin/identity_reconcile_worker.php` — DHCP-aware fingerprint backfill, IP history and duplicate candidate reconciliation (lock, `--dry-run`).
+  - `backend/workers/tech_normalize_worker.py` or `frontend/bin/tech_normalize_worker.php` — technology banner/daemon normalization and CVE/KEV match rebuild (lock, `--dry-run`).
+  - `backend/workers/monitor_worker.py` — active monitoring tick/loop with lease claims, failover and read-only `--dry-run` diagnostics.
+  - Enable cron/systemd timers manually according to your deployment; all workers are idempotent, support dry-run where applicable and are lock-protected against overlapping runs.
 - Upgrade procedure:
   1. Pull/deploy new code.
   2. Install updated Python dependencies if `requirements.txt` changed.
@@ -590,6 +680,9 @@ cd backend
 - SMTP credentials stay in `.env`; the mailer masks secrets in errors/logs, verifies TLS by default and embeds the logo via CID from a local asset (air-gapped friendly).
 - Daily Digest is disabled by default per user, content is filtered by the user's ACL/scope and timezone, test sends are rate-limited, and delivery is idempotent via unique `(user_id, digest_date)`.
 - Data Retention run errors/warnings are sanitized; dry-run and plan output never include credentials; historical tables are only purged by the locked CLI worker in batches.
+- Technology normalization and CVE/KEV matching run only in ingest/enrichment and the locked CLI worker, never on page load; suspicious fingerprints are stored as low-confidence `unverified` and distro backports as `needs_review` instead of hard false positives.
+- MAC search normalizes input to 12-hex `mac_norm` and uses indexed exact/prefix conditions without leading-wildcard LIKE; it preserves `hosts` ACL and never exposes historical MACs outside authorized host views.
+- Update checks never contact GitHub from login/web pages; the locked worker writes an ETag/TTL cache and web UI reads only MariaDB state.
 - Use HTTPS and a reverse proxy/firewall for production deployments; restrict MariaDB access to the backend host.
 
 ## Development Checks
@@ -597,7 +690,7 @@ cd backend
 ```bash
 # Backend
 cd backend
-./.venv/bin/python -m compileall -q app install.py retention_worker.py digest_worker.py
+./.venv/bin/python -m compileall -q app install.py *_worker.py
 
 # Agent
 cd ../agent

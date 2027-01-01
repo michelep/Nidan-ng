@@ -240,4 +240,31 @@
   });
 
   applyOpenStates();
+
+  const updateDialog = document.getElementById('updateNoticeModal');
+  if (updateDialog) {
+    function openUpdateDialog() {
+      if (updateDialog.open) return;
+      if (typeof updateDialog.showModal === 'function') {
+        updateDialog.showModal();
+      } else {
+        updateDialog.setAttribute('open', '');
+      }
+      const focusTarget = updateDialog.querySelector('[data-update-dismiss]')
+        || updateDialog.querySelector('a, button');
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus();
+      }
+    }
+    openUpdateDialog();
+    updateDialog.querySelectorAll('[data-update-close]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        if (typeof updateDialog.close === 'function') {
+          updateDialog.close();
+        } else {
+          updateDialog.removeAttribute('open');
+        }
+      });
+    });
+  }
 })();

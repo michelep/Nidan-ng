@@ -69,6 +69,24 @@ def run_agent_loop(cfg: AgentConfig) -> None:
     capabilities_pending = True
     logger.info("Agente Nidan-ng avviato (master=%s, poll=%ss, heartbeat=%ss).", cfg.master_url, cfg.poll_interval, cfg.heartbeat_interval)
 
+    def _submit_monitor_results_with_retry(results: list[dict[str, Any]]) -> None:
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                client.submit_monitor_results(results)
+                return
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(
+                    "Invio risultati monitor fallito (tentativo %s/2): %s",
+                    attempt + 1,
+                    exc,
+                )
+                if attempt == 0:
+                    time.sleep(1.0)
+        if last_exc is not None:
+            raise last_exc
+
     try:
         while not _STOP:
             now = time.monotonic()
@@ -170,7 +188,7 @@ def run_agent_loop(cfg: AgentConfig) -> None:
                         monitors, max_workers=max(1, min(8, cfg.max_workers))
                     )
                     if monitor_results:
-                        client.submit_monitor_results(monitor_results)
+                        _submit_monitor_results_with_retry(monitor_results)
             except Exception as exc:
                 logger.warning("Errore durante il polling dei monitor dal master: %s", exc)
 

@@ -4893,3 +4893,361 @@ a.badge-maintenance:focus-visible {
   font-size: 0.76rem;
   overflow-wrap: anywhere;
 }
+
+/* Login update notice popup */
+.update-notice-modal {
+  max-width: 520px;
+  width: min(520px, calc(100vw - 24px));
+}
+
+.update-version-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(9, 18, 32, 0.35);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.update-version-flow i {
+  color: var(--accent-cyan);
+  font-size: 0.9rem;
+}
+
+.update-version-current {
+  color: var(--text-muted);
+}
+
+.update-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.update-notice-actions form {
+  margin: 0;
+}
+
+@media (max-width: 520px) {
+  .update-notice-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .update-notice-actions .btn,
+  .update-notice-actions form,
+  .update-notice-actions form .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* System update status card */
+.update-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.update-status-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(9, 18, 32, 0.35);
+}
+
+.update-status-item strong {
+  font-size: 1.05rem;
+  color: var(--text-main);
+}
+
+.update-status-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.update-status-meta {
+  margin-top: 8px;
+  font-size: 0.85rem;
+}
+
+/* DHCP-aware host identity */
+.badge-dhcp-moved {
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  background: rgba(34, 211, 238, 0.14);
+  color: #67e8f9;
+}
+
+.hdt-mac-random {
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+}
+
+.hdt-identity-card {
+  min-width: 0;
+}
+
+.hdt-identity-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.identity-fp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin: 12px 0 18px;
+}
+
+.identity-fp-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(9, 18, 32, 0.35);
+}
+
+.identity-fp-item code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+
+.hdt-ip-history-table {
+  width: 100%;
+  min-width: 620px;
+  border-collapse: collapse;
+}
+
+.hdt-ip-history-table th,
+.hdt-ip-history-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.hdt-ip-history-table th {
+  font-size: 0.74rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hdt-ip-history-table tr.is-history td {
+  color: var(--text-muted);
+}
+
+.hdt-ip-history-table tr.is-current td {
+  background: rgba(34, 211, 238, 0.05);
+}
+
+.identity-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 16px;
+}
+
+.identity-candidate-card {
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(9, 18, 32, 0.35);
+}
+
+.identity-candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.identity-candidate-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.identity-candidate-reasons {
+  margin-top: 6px;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.identity-candidate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.identity-candidate-actions form {
+  margin: 0;
+}
+
+.hdt-swap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+
+.hdt-swap-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.06);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .identity-candidate-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .identity-candidate-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .identity-candidate-actions form,
+  .identity-candidate-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* Technology normalization and per-port CVE/KEV badges */
+.port-cve-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.port-cve-badge {
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+
+.port-kev-badge {
+  border: 1px solid rgba(248, 113, 113, 0.4);
+}
+
+.port-review-badge {
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+}
+
+.port-unverified-badge {
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+}
+
+.hdt-tech-key {
+  margin-top: 3px;
+  font-size: 0.76rem;
+}
+
+.hdt-tech-distro {
+  margin-left: 4px;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.12);
+  color: #67e8f9;
+}
+
+/* Network Nodes MAC search */
+.hosts-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hosts-toolbar form.hosts-search {
+  display: flex;
+  flex: 1 1 280px;
+  max-width: 420px;
+  align-items: center;
+  gap: 8px;
+}
+
+.hosts-toolbar form.hosts-search input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.host-mac-cell {
+  white-space: nowrap;
+}
+
+.host-mac-value {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+}
+
+.host-mac-history-badge {
+  margin-left: 5px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+}
+
+.host-mac-random-badge {
+  margin-left: 4px;
+  font-size: 0.68rem;
+}
+
+@media (max-width: 640px) {
+  .hosts-toolbar form.hosts-search {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+}
+
+/* Worker heartbeat System Health */
+.worker-heartbeat-table td {
+  vertical-align: top;
+}
+
+.worker-heartbeat-error {
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}

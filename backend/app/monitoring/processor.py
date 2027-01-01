@@ -30,6 +30,7 @@ from app.core.ack_policy import (
 
 from app.core.events import send_webhook_to_endpoint
 from app.core.maintenance import maintenance_context
+from app.notifications.dispatcher import enqueue_monitor_notification_action
 from app.models.models import (
     ActionLog,
     Host,
@@ -115,7 +116,7 @@ def _trigger_monitor_action(db: Session, monitor: HostMonitor, detail: str) -> N
                 )
             else:
                 try:
-                    send_webhook_to_endpoint(
+                    queued = send_webhook_to_endpoint(
                         webhook,
                         "monitor_failed",
                         subject,
@@ -137,7 +138,9 @@ def _trigger_monitor_action(db: Session, monitor: HostMonitor, detail: str) -> N
                         },
                     )
                     action_result["webhook"] = webhook.name
-                    action_result["ok"] = True
+                    action_result["ok"] = bool(queued)
+                    if not queued:
+                        action_result["error"] = "webhook_queue_full"
                 except Exception as exc:
                     action_result["ok"] = False
                     action_result["error"] = str(exc)[:300]
@@ -248,7 +251,7 @@ def _trigger_monitor_action(db: Session, monitor: HostMonitor, detail: str) -> N
 
 def process_monitor_result(db: Session, monitor: HostMonitor, result: dict[str, Any]) -> None:
     ok = bool(result.get("ok"))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     detail = str(result.get("detail") or "")[:500]
     latency_ms = result.get("latency_ms")
     previous_status = monitor.last_status or "unknown"
@@ -310,4 +313,17 @@ def process_monitor_result(db: Session, monitor: HostMonitor, result: dict[str, 
 
     threshold = max(1, int(monitor.failure_threshold or 1))
     if monitor.consecutive_failures == threshold and monitor.action_type in ("webhook", "notification"):
-        _trigger_monitor_action(db, monitor, detail)
+        if monitor.action_type == "notification":
+            if not enqueue_monitor_notification_action(monitor.id, detail):
+                _log_action(
+                    db,
+                    action="monitor.action_queue_full",
+                    monitor=monitor,
+                    description=(
+                        f"Coda notifiche piena: azione monitor #{monitor.id} rifiutata "
+                        f"(backpressure)"
+                    ),
+                    metadata={"monitor_id": monitor.id, "queue": "notification"},
+                )
+        else:
+            _trigger_monitor_action(db, monitor, detail)

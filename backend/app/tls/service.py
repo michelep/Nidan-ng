@@ -526,6 +526,29 @@ def run_tls_worker(
                             "alert_suppressed": alert_suppressed,
                         },
                     )
+                    from app.identity.service import record_identity_swap
+
+                    record_identity_swap(
+                        db,
+                        host=host,
+                        kind="cert",
+                        old_value=previous_serial,
+                        new_value=new_serial,
+                        ip_address=host.ip_address,
+                        source="tls_worker",
+                        dry_run=False,
+                        now=now_utc,
+                    )
+                if new_serial:
+                    from app.identity.service import refresh_host_fingerprint
+
+                    refresh_host_fingerprint(
+                        db,
+                        host,
+                        tls_sha256=new_serial,
+                        dry_run=False,
+                        now=now_utc,
+                    )
                 previous_was_alert = previous_status in TLS_ALERT_STATUSES
                 if status_value in TLS_ALERT_STATUSES and not alert_suppressed:
                     error_changed = bool(check_error and check_error != previous_last_error)

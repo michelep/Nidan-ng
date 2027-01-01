@@ -1,0 +1,37 @@
+# /etc/crontabs/nidan-ng — Alpine/BusyBox per-user crontab format (no user column)
+# Install on the Nidan-ng backend host:
+#   install -m 0600 deploy/crontabs/nidan-ng /etc/crontabs/nidan-ng
+#   chown nidan-ng:nidan-ng /etc/crontabs/nidan-ng   # or the actual service user
+#   rc-service crond restart                          # or: /etc/init.d/crond restart
+#
+# If deploying to /etc/cron.d instead, add the user column after the schedule,
+# e.g.: "17 * * * * nidan cd /opt/nidan-ng/backend && ...".
+# Workers are lock-protected, support --dry-run, and are idempotent; logs are
+# appended under backend/logs (created automatically below). Adjust the path
+# if Nidan-ng is installed outside /opt/nidan-ng.
+
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+# Daily Digest delivery (README example: */15)
+*/15 * * * * cd /opt/nidan-ng/backend && mkdir -p logs && .venv/bin/python workers/digest_worker.py --json >> logs/nidan-digest.log 2>&1
+
+# Data Retention batches/rollups (README example: 0 3 * * *)
+0 3 * * * cd /opt/nidan-ng/backend && mkdir -p logs && .venv/bin/python workers/retention_worker.py --json >> logs/nidan-retention.log 2>&1
+
+# TLS/SSL certificate verification (README example: 30 4 * * *)
+30 4 * * * cd /opt/nidan-ng/backend && mkdir -p logs && .venv/bin/python workers/tls_worker.py --json >> logs/nidan-tls.log 2>&1
+
+# GitHub release update check (README example: 17 * * * *)
+17 * * * * cd /opt/nidan-ng/backend && mkdir -p logs && .venv/bin/python workers/update_check_worker.py --json >> logs/nidan-update-check.log 2>&1
+
+# DHCP identity / IP reconciliation backfill and duplicate candidate review
+5,35 * * * * cd /opt/nidan-ng/backend && mkdir -p logs && .venv/bin/python workers/identity_reconcile_worker.py --json >> logs/nidan-identity.log 2>&1
+
+# Technology banner/daemon normalization + CVE/KEV match rebuild
+10 * * * * cd /opt/nidan-ng/backend && mkdir -p logs && .venv/bin/python workers/tech_normalize_worker.py --json >> logs/nidan-tech.log 2>&1
+
+# Active monitoring safety/capacity tick (backend supervisor runs the primary loop;
+# lease-protected CLI tick can recover or add capacity if the backend loop stalls).
+* * * * * cd /opt/nidan-ng/backend && mkdir -p logs && .venv/bin/python workers/monitor_worker.py --json >> logs/nidan-monitor.log 2>&1

@@ -22,10 +22,6 @@ try:
 except ImportError:  # pragma: no cover
     croniter = None
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
-)
 logger = logging.getLogger("nidan.scheduler")
 
 _STOP_REQUESTED = False
@@ -275,6 +271,11 @@ def run_scheduler_loop(poll_seconds: int = 15, once: bool = False) -> None:
 
 
 def main() -> int:
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
+        )
     parser = argparse.ArgumentParser(description="Worker di pianificazione scansioni per Nidan")
     parser.add_argument("--poll-seconds", type=int, default=15, help="Intervallo di polling in secondi (default: 15)")
     parser.add_argument("--once", action="store_true", help="Esegue un solo controllo e termina")

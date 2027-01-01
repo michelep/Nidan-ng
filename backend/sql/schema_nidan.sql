@@ -300,6 +300,7 @@ CREATE TABLE IF NOT EXISTS `hosts` (
   `network_id` int(11) DEFAULT NULL,
   `device_role` varchar(64) DEFAULT NULL,
   `mac_address` varchar(17) DEFAULT NULL,
+  `mac_norm` varchar(12) DEFAULT NULL,
   `fingerprint` varchar(80) DEFAULT NULL,
   `hostname` varchar(255) DEFAULT NULL,
   `os_guess` varchar(255) DEFAULT NULL,
@@ -313,6 +314,7 @@ CREATE TABLE IF NOT EXISTS `hosts` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `ip_address` (`ip_address`),
   KEY `idx_hosts_fingerprint` (`fingerprint`),
+  KEY `idx_hosts_mac_norm` (`mac_norm`),
   KEY `idx_hosts_status_criticality` (`status`,`criticality`),
   KEY `idx_hosts_site_status` (`site_id`,`status`),
   KEY `idx_hosts_network_id` (`network_id`),
@@ -488,6 +490,7 @@ CREATE TABLE IF NOT EXISTS `network_change_events` (
 CREATE TABLE IF NOT EXISTS `technologies` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `name` varchar(120) NOT NULL,
+  `tech_key` varchar(120) DEFAULT NULL,
   `vendor` varchar(120) DEFAULT NULL,
   `category` enum('os','web_server','database','runtime','network_service','other') NOT NULL,
   `cpe_prefix` varchar(255) DEFAULT NULL,
@@ -495,24 +498,78 @@ CREATE TABLE IF NOT EXISTS `technologies` (
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_technologies_name_vendor` (`name`,`vendor`)
+  UNIQUE KEY `uq_technologies_name_vendor` (`name`,`vendor`),
+  KEY `idx_technologies_tech_key` (`tech_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `tech_aliases` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `tech_key` varchar(120) NOT NULL,
+  `alias` varchar(128) NOT NULL DEFAULT '',
+  `regex` varchar(255) NOT NULL DEFAULT '',
+  `cpe_prefix` varchar(255) DEFAULT NULL,
+  `vendor` varchar(120) DEFAULT NULL,
+  `category` varchar(32) NOT NULL DEFAULT 'other',
+  `priority` int(11) NOT NULL DEFAULT 100,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_tech_aliases_key_alias_regex` (`tech_key`,`alias`,`regex`),
+  KEY `idx_tech_aliases_key` (`tech_key`),
+  KEY `idx_tech_aliases_active` (`is_active`,`priority`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_cve_matches` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `cve_id` varchar(32) NOT NULL,
+  `tech_key` varchar(120) NOT NULL,
+  `port_id` int(11) DEFAULT NULL,
+  `port` int(11) DEFAULT NULL,
+  `proto` varchar(8) DEFAULT NULL,
+  `version_norm` varchar(100) DEFAULT NULL,
+  `distro_tag` varchar(64) DEFAULT NULL,
+  `match_type` varchar(32) NOT NULL DEFAULT 'version_range',
+  `confidence` varchar(20) NOT NULL DEFAULT 'medium',
+  `is_kev` tinyint(1) NOT NULL DEFAULT 0,
+  `status` varchar(32) NOT NULL DEFAULT 'matched',
+  `matched_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_host_cve_matches_host` (`host_id`,`status`),
+  KEY `idx_host_cve_matches_host_port` (`host_id`,`port_id`),
+  KEY `idx_host_cve_matches_cve` (`cve_id`),
+  KEY `idx_host_cve_matches_tech_key` (`tech_key`),
+  KEY `idx_host_cve_matches_kev` (`is_kev`,`status`),
+  CONSTRAINT `fk_host_cve_matches_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_host_cve_matches_port` FOREIGN KEY (`port_id`) REFERENCES `ports` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE IF NOT EXISTS `host_technologies` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `host_id` int(11) NOT NULL,
   `port_id` int(11) DEFAULT NULL,
+  `port` int(11) DEFAULT NULL,
+  `proto` varchar(8) DEFAULT NULL,
   `technology_id` int(11) NOT NULL,
+  `tech_key` varchar(120) DEFAULT NULL,
   `detected_version` varchar(100) DEFAULT NULL,
+  `version_norm` varchar(100) DEFAULT NULL,
+  `distro_tag` varchar(64) DEFAULT NULL,
   `source` enum('scanner_fingerprint','banner','enrichment_plugin','manual') NOT NULL,
   `confidence` enum('high','medium','low') NOT NULL,
   `first_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
   `last_seen_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_seen` datetime(6) DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_host_tech_port_version` (`host_id`,`technology_id`,`port_id`,`detected_version`),
   KEY `port_id` (`port_id`),
   KEY `technology_id` (`technology_id`),
+  KEY `idx_host_technologies_tech_key` (`tech_key`),
+  KEY `idx_host_technologies_host_port` (`host_id`,`port`,`proto`),
   CONSTRAINT `host_technologies_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
   CONSTRAINT `host_technologies_ibfk_2` FOREIGN KEY (`port_id`) REFERENCES `ports` (`id`) ON DELETE SET NULL,
   CONSTRAINT `host_technologies_ibfk_3` FOREIGN KEY (`technology_id`) REFERENCES `technologies` (`id`)
@@ -777,6 +834,10 @@ CREATE TABLE IF NOT EXISTS `host_monitors` (
   `last_failure_at` datetime DEFAULT NULL,
   `last_error` varchar(500) DEFAULT NULL,
   `next_check_at` datetime DEFAULT NULL,
+  `locked_by` varchar(120) DEFAULT NULL,
+  `locked_until` datetime(6) DEFAULT NULL,
+  `lease_token` varchar(64) DEFAULT NULL,
+  `last_result_token` varchar(64) DEFAULT NULL,
   `created_by` int(11) DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp(),
@@ -785,6 +846,9 @@ CREATE TABLE IF NOT EXISTS `host_monitors` (
   KEY `action_webhook_id` (`action_webhook_id`),
   KEY `action_notification_id` (`action_notification_id`),
   KEY `agent_id` (`agent_id`),
+  KEY `idx_host_monitors_due_agent` (`is_enabled`,`agent_id`,`next_check_at`),
+  KEY `idx_host_monitors_due` (`is_enabled`,`next_check_at`),
+  KEY `idx_host_monitors_lease` (`locked_until`),
   KEY `created_by` (`created_by`),
   CONSTRAINT `host_monitors_ibfk_1` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE,
   CONSTRAINT `host_monitors_ibfk_2` FOREIGN KEY (`action_webhook_id`) REFERENCES `webhook_endpoints` (`id`) ON DELETE SET NULL,
@@ -792,6 +856,24 @@ CREATE TABLE IF NOT EXISTS `host_monitors` (
   CONSTRAINT `host_monitors_ibfk_4` FOREIGN KEY (`agent_id`) REFERENCES `scan_agents` (`id`) ON DELETE SET NULL,
   CONSTRAINT `host_monitors_ibfk_5` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+
+CREATE TABLE IF NOT EXISTS `worker_heartbeats` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `worker_name` varchar(120) NOT NULL,
+  `pid` int(11) DEFAULT NULL,
+  `started_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `last_run_at` datetime(6) DEFAULT NULL,
+  `last_ok_at` datetime(6) DEFAULT NULL,
+  `last_error` text DEFAULT NULL,
+  `processed_count` int(11) NOT NULL DEFAULT 0,
+  `duration_ms` int(11) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_worker_heartbeats_worker_name` (`worker_name`),
+  KEY `idx_worker_heartbeats_last_ok` (`last_ok_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE IF NOT EXISTS `host_monitor_checks` (
@@ -1064,6 +1146,118 @@ CREATE TABLE IF NOT EXISTS `host_scan_observations` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
+CREATE TABLE IF NOT EXISTS `host_fingerprints` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `mac` varchar(17) DEFAULT NULL,
+  `mac_norm` varchar(12) DEFAULT NULL,
+  `is_mac_randomized` tinyint(1) NOT NULL DEFAULT 0,
+  `fqdn_norm` varchar(255) DEFAULT NULL,
+  `tls_sha256` varchar(64) DEFAULT NULL,
+  `ssh_sha256` varchar(64) DEFAULT NULL,
+  `snmp_id` varchar(255) DEFAULT NULL,
+  `port_sig_hash` varchar(64) DEFAULT NULL,
+  `fp_hash` varchar(64) DEFAULT NULL,
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_host_fingerprints_host` (`host_id`),
+  KEY `idx_host_fingerprints_mac` (`mac`,`is_mac_randomized`),
+  KEY `idx_host_fingerprints_mac_norm` (`mac_norm`),
+  KEY `idx_host_fingerprints_fqdn` (`fqdn_norm`),
+  KEY `idx_host_fingerprints_tls` (`tls_sha256`),
+  KEY `idx_host_fingerprints_ssh` (`ssh_sha256`),
+  KEY `idx_host_fingerprints_snmp` (`snmp_id`),
+  KEY `idx_host_fingerprints_ports` (`port_sig_hash`),
+  KEY `idx_host_fingerprints_fp_hash` (`fp_hash`),
+  CONSTRAINT `fk_host_fingerprints_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_mac_history` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `mac` varchar(17) DEFAULT NULL,
+  `mac_norm` varchar(12) NOT NULL,
+  `is_randomized` tinyint(1) NOT NULL DEFAULT 0,
+  `is_current` tinyint(1) NOT NULL DEFAULT 1,
+  `first_seen` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `last_seen` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_host_mac_history_host_mac` (`host_id`,`mac_norm`),
+  KEY `idx_host_mac_history_mac_norm` (`mac_norm`),
+  KEY `idx_host_mac_history_host_current` (`host_id`,`is_current`),
+  CONSTRAINT `fk_host_mac_history_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_ip_history` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `host_id` int(11) NOT NULL,
+  `ip` varchar(45) NOT NULL,
+  `first_seen` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `last_seen` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `is_current` tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_host_ip_history_host_ip` (`host_id`,`ip`),
+  KEY `idx_host_ip_history_host_current` (`host_id`,`is_current`),
+  KEY `idx_host_ip_history_ip_current` (`ip`,`is_current`),
+  KEY `idx_host_ip_history_last_seen` (`last_seen`),
+  CONSTRAINT `fk_host_ip_history_host` FOREIGN KEY (`host_id`) REFERENCES `hosts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `host_identity_candidates` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `source_host_id` int(11) DEFAULT NULL,
+  `target_host_id` int(11) DEFAULT NULL,
+  `score` int(11) NOT NULL DEFAULT 0,
+  `reasons_json` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`reasons_json`)),
+  `status` varchar(16) NOT NULL DEFAULT 'pending',
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `resolved_at` datetime(6) DEFAULT NULL,
+  `resolved_by` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_host_identity_candidates_status` (`status`,`created_at`),
+  KEY `idx_host_identity_candidates_source` (`source_host_id`,`status`),
+  KEY `idx_host_identity_candidates_target` (`target_host_id`,`status`),
+  CONSTRAINT `fk_host_identity_candidates_source` FOREIGN KEY (`source_host_id`) REFERENCES `hosts` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_host_identity_candidates_target` FOREIGN KEY (`target_host_id`) REFERENCES `hosts` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_host_identity_candidates_user` FOREIGN KEY (`resolved_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `system_update_checks` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `repo` varchar(120) NOT NULL,
+  `channel` varchar(32) NOT NULL DEFAULT 'stable',
+  `current_version` varchar(32) NOT NULL,
+  `latest_version` varchar(32) DEFAULT NULL,
+  `release_url` varchar(512) DEFAULT NULL,
+  `etag` varchar(255) DEFAULT NULL,
+  `status` varchar(32) NOT NULL DEFAULT 'unknown',
+  `last_error` text DEFAULT NULL,
+  `notified_version` varchar(32) DEFAULT NULL,
+  `checked_at` datetime(6) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT current_timestamp(6) ON UPDATE current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_system_update_checks_repo_channel` (`repo`,`channel`),
+  KEY `idx_system_update_checks_checked_at` (`checked_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `user_update_dismissals` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `dismissed_version` varchar(32) NOT NULL,
+  `dismissed_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_user_update_dismissals_user_version` (`user_id`,`dismissed_version`),
+  KEY `idx_user_update_dismissals_user` (`user_id`,`dismissed_at`),
+  CONSTRAINT `fk_user_update_dismissals_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
   `version` varchar(128) NOT NULL,
   `applied_at` datetime(6) NOT NULL DEFAULT current_timestamp(6),
@@ -1112,7 +1306,8 @@ CROSS JOIN (
     SELECT 'notifications' UNION ALL
     SELECT 'users' UNION ALL
     SELECT 'retention' UNION ALL
-    SELECT 'llm'
+    SELECT 'llm' UNION ALL
+    SELECT 'updates'
 ) f
 WHERE g.name = 'Admins'
 ON DUPLICATE KEY UPDATE can_read = 1, can_write = 1;
@@ -1136,3 +1331,57 @@ VALUES
     ('postgresql', 'postgresql', 'database', 1),
     ('redis', 'redis', 'database', 1),
     ('php', 'php', 'runtime', 1);
+
+UPDATE technologies SET tech_key = LOWER(name) WHERE tech_key IS NULL OR tech_key = '';
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:openbsd:openssh' WHERE name = 'openssh' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:apache:http_server' WHERE name = 'apache' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:nginx:nginx' WHERE name = 'nginx' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:mariadb:mariadb' WHERE name = 'mariadb' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:oracle:mysql' WHERE name = 'mysql' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:postgresql:postgresql' WHERE name = 'postgresql' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:redis:redis' WHERE name = 'redis' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+UPDATE technologies SET cpe_prefix = 'cpe:2.3:a:php:php' WHERE name = 'php' AND (cpe_prefix IS NULL OR cpe_prefix = '');
+
+INSERT IGNORE INTO technologies (name, tech_key, vendor, category, cpe_prefix, is_tracked)
+VALUES
+    ('samba', 'samba', 'samba', 'network_service', 'cpe:2.3:a:samba:samba', 1),
+    ('bind', 'bind', 'isc', 'network_service', 'cpe:2.3:a:isc:bind', 1),
+    ('dnsmasq', 'dnsmasq', 'thekelleys', 'network_service', 'cpe:2.3:a:thekelleys:dnsmasq', 1),
+    ('openssl', 'openssl', 'openssl', 'other', 'cpe:2.3:a:openssl:openssl', 1),
+    ('lighttpd', 'lighttpd', 'lighttpd', 'web_server', 'cpe:2.3:a:lighttpd:lighttpd', 1),
+    ('vsftpd', 'vsftpd', 'beasts', 'network_service', 'cpe:2.3:a:beasts:vsftpd', 1),
+    ('proftpd', 'proftpd', 'proftpd', 'network_service', 'cpe:2.3:a:proftpd:proftpd', 1),
+    ('postfix', 'postfix', 'wietse_venema', 'network_service', 'cpe:2.3:a:wietse_venema:postfix', 1),
+    ('exim', 'exim', 'exim', 'network_service', 'cpe:2.3:a:exim:exim', 1),
+    ('dovecot', 'dovecot', 'dovecot', 'network_service', 'cpe:2.3:a:dovecot:dovecot', 1),
+    ('dropbear', 'dropbear', 'matt_johnston', 'network_service', 'cpe:2.3:a:matt_johnston:dropbear', 1),
+    ('busybox', 'busybox', 'busybox', 'other', 'cpe:2.3:a:busybox:busybox', 1);
+
+INSERT IGNORE INTO tech_aliases (tech_key, alias, regex, cpe_prefix, vendor, category, priority, is_active)
+VALUES
+    ('openssh', '', 'openssh', 'cpe:2.3:a:openbsd:openssh', 'openbsd', 'network_service', 10, 1),
+    ('openssh', 'sshd', '', 'cpe:2.3:a:openbsd:openssh', 'openbsd', 'network_service', 20, 1),
+    ('apache', '', 'apache', 'cpe:2.3:a:apache:http_server', 'apache', 'web_server', 10, 1),
+    ('apache', '', 'httpd', 'cpe:2.3:a:apache:http_server', 'apache', 'web_server', 15, 1),
+    ('apache', 'apache2', '', 'cpe:2.3:a:apache:http_server', 'apache', 'web_server', 20, 1),
+    ('nginx', '', 'nginx', 'cpe:2.3:a:nginx:nginx', 'nginx', 'web_server', 10, 1),
+    ('samba', '', 'samba', 'cpe:2.3:a:samba:samba', 'samba', 'network_service', 10, 1),
+    ('samba', 'smbd', '', 'cpe:2.3:a:samba:samba', 'samba', 'network_service', 20, 1),
+    ('mariadb', '', 'mariadb', 'cpe:2.3:a:mariadb:mariadb', 'mariadb', 'database', 10, 1),
+    ('mysql', '', 'mysql', 'cpe:2.3:a:oracle:mysql', 'oracle', 'database', 15, 1),
+    ('postgresql', '', 'postgresql', 'cpe:2.3:a:postgresql:postgresql', 'postgresql', 'database', 10, 1),
+    ('postgresql', '', 'postgres', 'cpe:2.3:a:postgresql:postgresql', 'postgresql', 'database', 15, 1),
+    ('redis', '', 'redis', 'cpe:2.3:a:redis:redis', 'redis', 'database', 10, 1),
+    ('php', '', 'php', 'cpe:2.3:a:php:php', 'php', 'runtime', 10, 1),
+    ('bind', '', 'bind', 'cpe:2.3:a:isc:bind', 'isc', 'network_service', 10, 1),
+    ('bind', '', 'named', 'cpe:2.3:a:isc:bind', 'isc', 'network_service', 15, 1),
+    ('dnsmasq', '', 'dnsmasq', 'cpe:2.3:a:thekelleys:dnsmasq', 'thekelleys', 'network_service', 10, 1),
+    ('openssl', '', 'openssl', 'cpe:2.3:a:openssl:openssl', 'openssl', 'other', 10, 1),
+    ('lighttpd', '', 'lighttpd', 'cpe:2.3:a:lighttpd:lighttpd', 'lighttpd', 'web_server', 10, 1),
+    ('vsftpd', '', 'vsftpd', 'cpe:2.3:a:beasts:vsftpd', 'beasts', 'network_service', 10, 1),
+    ('proftpd', '', 'proftpd', 'cpe:2.3:a:proftpd:proftpd', 'proftpd', 'network_service', 10, 1),
+    ('postfix', '', 'postfix', 'cpe:2.3:a:wietse_venema:postfix', 'wietse_venema', 'network_service', 10, 1),
+    ('exim', '', 'exim', 'cpe:2.3:a:exim:exim', 'exim', 'network_service', 10, 1),
+    ('dovecot', '', 'dovecot', 'cpe:2.3:a:dovecot:dovecot', 'dovecot', 'network_service', 10, 1),
+    ('dropbear', '', 'dropbear', 'cpe:2.3:a:matt_johnston:dropbear', 'matt_johnston', 'network_service', 10, 1),
+    ('busybox', '', 'busybox', 'cpe:2.3:a:busybox:busybox', 'busybox', 'other', 10, 1);

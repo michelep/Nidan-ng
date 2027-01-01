@@ -23,7 +23,7 @@ if (trim($lockFile) === '') {
 
 $rootDir = dirname(__DIR__, 2);
 $backendDir = $rootDir . '/backend';
-$workerScript = $backendDir . '/tls_worker.py';
+$workerScript = $backendDir . '/workers/tls_worker.py';
 if (!is_file($workerScript)) {
     fwrite(STDERR, "[tls] worker Python non trovato: {$workerScript}\n");
     exit(1);

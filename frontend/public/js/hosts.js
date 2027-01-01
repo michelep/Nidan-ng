@@ -6,18 +6,83 @@
   const searchInput = document.getElementById('hostsSearch');
   const sortableHeaders = Array.from(table.querySelectorAll('thead th[data-sort]'));
   const sortState = { index: -1, dir: 1 };
+  const macRecordsCache = new WeakMap();
 
   function hostRows() {
     return Array.from(tbody.querySelectorAll('tr.host-row'));
   }
 
+  function normalizeMacQuery(raw) {
+    const text = String(raw || '').trim();
+    if (!text || text.length > 32 || !/^[0-9a-fA-F:.\-\s]+$/.test(text)) return null;
+    const hex = text.toLowerCase().replace(/[^0-9a-f]/g, '');
+    if (hex.length < 4 || hex.length > 12) return null;
+    return hex;
+  }
+
+  function macResultMatches(norm, queryHex) {
+    if (!norm || !queryHex) return false;
+    if (queryHex.length === 12) return norm === queryHex;
+    return norm.indexOf(queryHex) === 0;
+  }
+
+  function getMacRecords(row) {
+    if (macRecordsCache.has(row)) return macRecordsCache.get(row);
+    let records = [];
+    const raw = row.getAttribute('data-mac-records') || '[]';
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) records = parsed;
+    } catch (e) {
+      records = [];
+    }
+    macRecordsCache.set(row, records);
+    return records;
+  }
+
+  function updateMacDisplay(row, query) {
+    const records = getMacRecords(row);
+    const currentRecord = records.find(function (r) { return r && r.current; }) || records[0] || null;
+    const macQuery = query ? normalizeMacQuery(query) : null;
+    let matchedRecord = null;
+    if (macQuery) {
+      matchedRecord = records.find(function (r) {
+        return r && r.current && macResultMatches(String(r.n || ''), macQuery);
+      }) || records.find(function (r) {
+        return r && macResultMatches(String(r.n || ''), macQuery);
+      }) || null;
+    }
+    const display = row.querySelector('[data-mac-display]');
+    const historyBadge = row.querySelector('[data-mac-history-badge]');
+    const randomBadge = row.querySelector('[data-mac-randomized-badge]');
+    let displayValue = currentRecord && currentRecord.m ? String(currentRecord.m) : '—';
+    let historical = false;
+    let randomized = !!(currentRecord && currentRecord.r);
+    if (matchedRecord) {
+      displayValue = matchedRecord.m ? String(matchedRecord.m) : displayValue;
+      historical = !matchedRecord.current;
+      randomized = !!matchedRecord.r;
+    }
+    if (display) display.textContent = displayValue;
+    if (historyBadge) historyBadge.hidden = !historical;
+    if (randomBadge) randomBadge.hidden = !randomized;
+    return !!matchedRecord;
+  }
+
   function applyFilter() {
     const query = ((searchInput && searchInput.value) || '').trim().toLowerCase();
+    const macQuery = query ? normalizeMacQuery(query) : null;
     let visible = 0;
     hostRows().forEach(function (row) {
       const ip = (row.getAttribute('data-ip') || '').toLowerCase();
       const hostname = (row.getAttribute('data-hostname') || '').toLowerCase();
-      const matches = query === '' || ip.indexOf(query) !== -1 || hostname.indexOf(query) !== -1;
+      const tags = (row.getAttribute('data-tags') || '').toLowerCase();
+      const textMatch = query === ''
+        || ip.indexOf(query) !== -1
+        || hostname.indexOf(query) !== -1
+        || tags.indexOf(query) !== -1;
+      const macMatched = updateMacDisplay(row, query);
+      const matches = query === '' || textMatch || (macQuery !== null && macMatched);
       row.style.display = matches ? '' : 'none';
       if (matches) visible++;
     });

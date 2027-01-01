@@ -51,6 +51,45 @@ $myAcl = (!empty($aclMeRes['ok']) && is_array($aclMeRes['data'])) ? $aclMeRes['d
     'features' => [],
     'permissions' => [],
 ];
+$myAclPerms = (isset($myAcl['permissions']) && is_array($myAcl['permissions'])) ? $myAcl['permissions'] : [];
+$canReadUpdates = !empty($myAcl['is_admin'])
+    || !empty($myAclPerms['updates']['read'])
+    || !empty($myAclPerms['updates']['write']);
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['update_action'] ?? '') === 'dismiss_update') {
+    if (!$canReadUpdates) {
+        $flashError = LangTools::t('Non hai i permessi per gestire gli aggiornamenti di sistema.');
+    } elseif (!SessionAuth::verifyCsrf((string)($_POST['csrf_token'] ?? ''))) {
+        $flashError = LangTools::t('CSRF token non valido. Ricarica la pagina e riprova.');
+    } else {
+        $dismissVersion = trim((string)($_POST['version'] ?? ''));
+        $dismissRes = $api->request('POST', 'system/update/dismiss', ['version' => $dismissVersion]);
+        if (!empty($dismissRes['ok'])) {
+            $redirectParams = $_GET;
+            unset($redirectParams['logout']);
+            $location = $redirectParams ? ('?' . http_build_query($redirectParams)) : '?page=dashboard';
+            header('Location: ' . $location);
+            exit;
+        }
+        $flashError = LangTools::t('Errore archiviazione notifica aggiornamento: {error}', [
+            'error' => (string)($dismissRes['error'] ?? LangTools::t('errore sconosciuto')),
+        ]);
+    }
+}
+
+$updatePopup = null;
+if (!empty($_SESSION['nidan_show_update_popup'])) {
+    unset($_SESSION['nidan_show_update_popup']);
+    if ($canReadUpdates) {
+        $updateStatusRes = $api->request('GET', 'system/update');
+        if (!empty($updateStatusRes['ok']) && is_array($updateStatusRes['data'])) {
+            $updateStatusData = $updateStatusRes['data'];
+            if (!empty($updateStatusData['update_available']) && empty($updateStatusData['dismissed'])) {
+                $updatePopup = $updateStatusData;
+            }
+        }
+    }
+}
 
 $allowedPages = [
     'dashboard'       => __DIR__ . '/../src/Views/dashboard.php',
@@ -113,6 +152,11 @@ if (isset($pageAclRequirements[$page])) {
     $canReadPage = !empty($perms[$requiredFeature]['read'])
         || !empty($perms[$requiredFeature]['write'])
         || !empty($myAcl['is_admin']);
+    if ($page === 'system_health') {
+        $canReadPage = $canReadPage
+            || !empty($perms['updates']['read'])
+            || !empty($perms['updates']['write']);
+    }
     if (!$canReadPage) {
         $unauthorizedPage = true;
     }

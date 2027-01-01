@@ -34,6 +34,13 @@ STRINGS: dict[str, dict[str, str]] = {
         "kev_title": "KEV exposures",
         "maintenance_title": "Maintenance windows",
         "tls_title": "TLS certificate alerts",
+        "update_title": "Nidan-ng update available",
+        "update_body": "A new Nidan-ng version is available: {current} → {latest}.",
+        "update_link": "Open release on GitHub",
+        "identity_swaps_title": "Host identity swaps (MAC / certificate)",
+        "col_signal": "Signal",
+        "col_previous": "Previous",
+        "col_current": "Current",
         "col_endpoint": "Endpoint",
         "col_days": "Days left",
         "col_expires": "Expires",
@@ -76,6 +83,13 @@ STRINGS: dict[str, dict[str, str]] = {
         "kev_title": "Esposizioni KEV",
         "maintenance_title": "Finestre di manutenzione",
         "tls_title": "Alert certificati TLS",
+        "update_title": "Aggiornamento Nidan-ng disponibile",
+        "update_body": "È disponibile una nuova versione di Nidan-ng: {current} → {latest}.",
+        "update_link": "Apri release su GitHub",
+        "identity_swaps_title": "Swap identità host (MAC / certificato)",
+        "col_signal": "Segnale",
+        "col_previous": "Precedente",
+        "col_current": "Corrente",
         "col_endpoint": "Endpoint",
         "col_days": "Giorni residui",
         "col_expires": "Scadenza",
@@ -181,6 +195,8 @@ def render_digest_email(digest: dict[str, Any], *, language: str | None = None, 
     kev_items = digest.get("kev") if isinstance(digest.get("kev"), list) else []
     maintenance = digest.get("maintenance") if isinstance(digest.get("maintenance"), list) else []
     tls_items = digest.get("tls") if isinstance(digest.get("tls"), list) else []
+    identity_swaps = digest.get("identity_swaps") if isinstance(digest.get("identity_swaps"), list) else []
+    update_notice = digest.get("update_notice") if isinstance(digest.get("update_notice"), dict) else None
     digest_date = str(digest.get("date") or "")
     subject = f"[{strings['subject']}] {digest_date}" + (f" — {strings['test_badge']}" if is_test else "")
 
@@ -356,8 +372,60 @@ def render_digest_email(digest: dict[str, Any], *, language: str | None = None, 
                 "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
             )
 
+    identity_swaps_block = ""
+    if identity_swaps:
+        rows = []
+        for item in identity_swaps:
+            if not isinstance(item, dict):
+                continue
+            host = str(item.get("ip_address") or item.get("host") or strings["host_fallback"])
+            if item.get("hostname"):
+                host += f" ({item.get('hostname')})"
+            rows.append(
+                "<tr>"
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;white-space:nowrap;font-variant-numeric:tabular-nums;">{_e(_format_dt(item.get("detected_at"), lang, timezone_name))}</td>'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere;">{_e(host)}</td>'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;"><span style="display:inline-block;padding:2px 7px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:11px;font-weight:600;">{_e(item.get("kind") or "")}</span></td>'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere;"><code>{_e(item.get("old_value") or "—")}</code></td>'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere;"><code>{_e(item.get("new_value") or "—")}</code></td>'
+                "</tr>"
+            )
+        if rows:
+            identity_swaps_block = (
+                f'<h2 style="margin:22px 0 8px;font-size:16px;color:#0f172a;">{_e(strings["identity_swaps_title"])}</h2>'
+                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                'style="border-collapse:collapse;font-size:12px;color:#0f172a;">'
+                "<thead><tr>"
+                f'<th align="left" style="padding:6px 8px;border-bottom:2px solid #0b1524;">{_e(strings["col_time"])}</th>'
+                f'<th align="left" style="padding:6px 8px;border-bottom:2px solid #0b1524;">{_e(strings["col_host"])}</th>'
+                f'<th align="left" style="padding:6px 8px;border-bottom:2px solid #0b1524;">{_e(strings["col_signal"])}</th>'
+                f'<th align="left" style="padding:6px 8px;border-bottom:2px solid #0b1524;">{_e(strings["col_previous"])}</th>'
+                f'<th align="left" style="padding:6px 8px;border-bottom:2px solid #0b1524;">{_e(strings["col_current"])}</th>'
+                "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
+            )
+
+    update_block = ""
+    if update_notice:
+        upd_current = str(update_notice.get("current_version") or "").lstrip("vV")
+        upd_latest = str(update_notice.get("latest_version") or "").lstrip("vV")
+        upd_url = str(update_notice.get("release_url") or "").strip()
+        upd_link = ""
+        if upd_url.startswith("https://github.com/"):
+            upd_link = (
+                f'<p style="margin:6px 0 0;"><a href="{_e(upd_url)}" '
+                'style="color:#0ea5e9;text-decoration:underline;">'
+                f'{_e(strings["update_link"])}</a></p>'
+            )
+        update_block = (
+            f'<div style="margin:18px 0;padding:12px 14px;border:1px solid #bae6fd;border-radius:8px;'
+            'background:#f0f9ff;color:#0c4a6e;font-size:13px;">'
+            f'<strong>{_e(strings["update_title"])}</strong>'
+            f'<p style="margin:4px 0 0;">{_e(strings["update_body"].format(current="v" + upd_current, latest="v" + upd_latest))}</p>'
+            f'{upd_link}</div>'
+        )
+
     empty_block = ""
-    if not events_block and not kev_block and not maint_block and not tls_block:
+    if not events_block and not kev_block and not maint_block and not tls_block and not identity_swaps_block and not update_block:
         empty_text = strings["empty_test"] if is_test else strings["empty"]
         empty_block = (
             f'<p style="margin:18px 0;padding:12px;border:1px dashed #cbd5e1;border-radius:8px;'
@@ -404,6 +472,8 @@ def render_digest_email(digest: dict[str, Any], *, language: str | None = None, 
 {kev_block}
 {maint_block}
 {tls_block}
+{identity_swaps_block}
+{update_block}
 </td></tr>
 <tr><td style="background:#f8fafc;padding:14px 22px;border-top:1px solid #dbe3ee;font-size:11px;color:#64748b;">
 <p style="margin:0;">{_e(strings["footer_optout"])}</p>
@@ -426,7 +496,7 @@ def render_digest_email(digest: dict[str, Any], *, language: str | None = None, 
         f"{strings['kpi_kev']}: {int(counts.get('kev_total') or 0)}",
         f"{strings['kpi_maintenance']}: {int(counts.get('maintenance_total') or 0)}",
     ]
-    if not events and not kev_items and not maintenance and not tls_items:
+    if not events and not kev_items and not maintenance and not tls_items and not identity_swaps and not update_notice:
         text_lines.extend(["", strings["empty_test"] if is_test else strings["empty"]])
     if events:
         text_lines.extend(["", strings["events_title"] + ":"])
@@ -471,6 +541,28 @@ def render_digest_email(digest: dict[str, Any], *, language: str | None = None, 
                 f"expires={_format_dt(item.get('not_after'), lang, timezone_name)} · "
                 f"issuer={item.get('issuer_cn') or item.get('subject_cn') or '—'}"
             )
+    if identity_swaps:
+        text_lines.extend(["", strings["identity_swaps_title"] + ":"])
+        for item in identity_swaps:
+            if not isinstance(item, dict):
+                continue
+            host = str(item.get("ip_address") or strings["host_fallback"])
+            if item.get("hostname"):
+                host += f" ({item.get('hostname')})"
+            text_lines.append(
+                f"- {_format_dt(item.get('detected_at'), lang, timezone_name)} · {host} · "
+                f"{item.get('kind')} · {item.get('old_value') or '—'} -> {item.get('new_value') or '—'}"
+            )
+    if update_notice:
+        upd_current = str(update_notice.get("current_version") or "").lstrip("vV")
+        upd_latest = str(update_notice.get("latest_version") or "").lstrip("vV")
+        text_lines.extend(["", strings["update_title"] + ":"])
+        text_lines.append(
+            strings["update_body"].format(current="v" + upd_current, latest="v" + upd_latest)
+        )
+        upd_url = str(update_notice.get("release_url") or "").strip()
+        if upd_url.startswith("https://github.com/"):
+            text_lines.append(upd_url)
     text_lines.extend(
         [
             "",

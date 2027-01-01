@@ -45,6 +45,7 @@ from app.notifications.mailer import (
 )
 from app.tls.config import tls_excluded_host_ids, tls_excluded_ports
 from app.tls.service import TLS_ALERT_STATUSES, TLS_STATUS_SEVERITY
+from app.updates.service import get_admin_update_notice, mark_update_notified
 
 SEVERITY_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 VALID_SCOPES = ("all", "critical", "assigned")
@@ -362,6 +363,8 @@ def collect_digest_data(
         "kev_total": 0,
         "maintenance_total": 0,
         "tls_alerts": 0,
+        "identity_swaps": 0,
+        "update_notice": 0,
     }
 
     if _has_feature(db, user, "dashboard") and allowed_severities:
@@ -582,6 +585,74 @@ def collect_digest_data(
         counts["tls_alerts"] = len(matched_tls)
         tls_items = matched_tls[:10]
 
+    identity_swap_items: list[dict[str, Any]] = []
+    if _has_feature(db, user, "hosts"):
+        swap_filters = [
+            ActionLog.action == "host.identity_swap",
+            ActionLog.entity_type == "host",
+            ActionLog.created_at >= window_start,
+            ActionLog.created_at <= window_end,
+        ]
+        if scope_ids is not None:
+            if not scope_ids:
+                swap_filters.append(ActionLog.entity_id == "-1")
+            else:
+                swap_filters.append(ActionLog.entity_id.in_([str(value) for value in scope_ids]))
+        counts["identity_swaps"] = int(
+            db.scalar(select(func.count(ActionLog.id)).where(*swap_filters)) or 0
+        )
+        swap_rows = db.scalars(
+            select(ActionLog)
+            .where(*swap_filters)
+            .order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
+            .limit(10)
+        ).all()
+        swap_host_ids = set()
+        for row in swap_rows:
+            try:
+                swap_host_ids.add(int(row.entity_id or 0))
+            except (TypeError, ValueError):
+                continue
+        swap_hosts = {
+            host.id: host
+            for host in (
+                db.scalars(select(Host).where(Host.id.in_(list(swap_host_ids)))).all()
+                if swap_host_ids
+                else []
+            )
+        }
+        for row in swap_rows:
+            meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+            try:
+                host_id = int(row.entity_id or 0)
+            except (TypeError, ValueError):
+                host_id = None
+            host = swap_hosts.get(host_id) if host_id is not None else None
+            identity_swap_items.append(
+                {
+                    "id": int(row.id),
+                    "detected_at": _iso(row.created_at),
+                    "host_id": host_id,
+                    "ip_address": str(meta.get("ip_address") or (host.ip_address if host else "") or ""),
+                    "hostname": redact_text(host.hostname or "", 120) if host and host.hostname else None,
+                    "kind": str(meta.get("kind") or "unknown"),
+                    "old_value": re.sub(
+                        r"[^A-Za-z0-9:._\-]", "", str(meta.get("old_value") or "")
+                    )[:80],
+                    "new_value": re.sub(
+                        r"[^A-Za-z0-9:._\-]", "", str(meta.get("new_value") or "")
+                    )[:80],
+                    "source": str(meta.get("source") or ""),
+                }
+            )
+
+    update_notice: dict[str, Any] | None = None
+    if _has_feature(db, user, "updates"):
+        notice = get_admin_update_notice(db, user)
+        if notice:
+            update_notice = notice
+            counts["update_notice"] = 1
+
     return {
         "user_id": user.id,
         "username": user.username,
@@ -596,6 +667,8 @@ def collect_digest_data(
         "kev": kev_items,
         "maintenance": maintenance_items,
         "tls": tls_items,
+        "identity_swaps": identity_swap_items,
+        "update_notice": update_notice,
         "optout_url": (
             f"{str(settings.APP_PUBLIC_URL).rstrip('/')}/?page=preferences"
             if str(getattr(settings, "APP_PUBLIC_URL", "") or "").strip().startswith(("http://", "https://"))
@@ -606,6 +679,8 @@ def collect_digest_data(
             and int(counts["kev_total"]) == 0
             and int(counts["maintenance_total"]) == 0
             and int(counts["tls_alerts"]) == 0
+            and int(counts["identity_swaps"]) == 0
+            and update_notice is None
         ),
     }
 
@@ -638,6 +713,8 @@ def _record_test_log(
                 "kev_total": int(counts.get("kev_total") or 0),
                 "maintenance_total": int(counts.get("maintenance_total") or 0),
                 "tls_alerts": int(counts.get("tls_alerts") or 0),
+                "identity_swaps": int(counts.get("identity_swaps") or 0),
+                "update_notice": int(counts.get("update_notice") or 0),
                 "error": sanitize_mail_error(error) if error else None,
             },
         )
@@ -891,6 +968,9 @@ def process_user_digest(
         error_message=None,
         now_naive=now_naive,
     )
+    notice = digest.get("update_notice")
+    if isinstance(notice, dict) and notice.get("latest_version"):
+        mark_update_notified(db, str(notice.get("latest_version")))
     db.add(
         ActionLog(
             user_id=user.id,

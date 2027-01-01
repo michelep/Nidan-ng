@@ -122,6 +122,7 @@ if (!in_array($filterSeverity, $severityOptions, true)) {
 $filterKevOnly = (string)($_GET['kev_only'] ?? '') === '1';
 $filterTechRaw = trim((string)($_GET['cve_tech'] ?? ''));
 $filterTechId = $filterTechRaw !== '' && ctype_digit($filterTechRaw) && (int)$filterTechRaw > 0 ? (int)$filterTechRaw : null;
+$filterTechKey = $filterTechRaw !== '' && $filterTechId === null ? strtolower($filterTechRaw) : null;
 $filterCwe = trim((string)($_GET['cwe'] ?? ''));
 $drillTechId = (int)($_GET['tech_id'] ?? 0);
 $cvePerPage = 25;
@@ -136,6 +137,7 @@ $buildCveQuery = static function (int $page) use (
     $filterSeverity,
     $filterKevOnly,
     $filterTechId,
+    $filterTechKey,
     $filterCwe,
     $currentSort,
     $currentDir
@@ -157,6 +159,8 @@ $buildCveQuery = static function (int $page) use (
     }
     if ($filterTechId !== null) {
         $query['technology_id'] = $filterTechId;
+    } elseif ($filterTechKey !== null) {
+        $query['tech_key'] = $filterTechKey;
     }
     if ($filterCwe !== '') {
         $query['cwe'] = $filterCwe;
@@ -192,6 +196,7 @@ $buildIntelUrl = static function (array $overrides = []) use (
     $filterSeverity,
     $filterKevOnly,
     $filterTechId,
+    $filterTechKey,
     $filterCwe,
     $currentSort,
     $currentDir,
@@ -210,6 +215,8 @@ $buildIntelUrl = static function (array $overrides = []) use (
     }
     if ($filterTechId !== null) {
         $params['cve_tech'] = $filterTechId;
+    } elseif ($filterTechKey !== null) {
+        $params['cve_tech'] = $filterTechKey;
     }
     if ($filterCwe !== '') {
         $params['cwe'] = $filterCwe;
@@ -271,7 +278,7 @@ $shortText = static function (string $text, int $limit = 180): string {
     }
     return substr($clean, 0, $limit) . '…';
 };
-$hasFilters = $filterQ !== '' || $filterSeverity !== '' || $filterKevOnly || $filterTechId !== null || $filterCwe !== '';
+$hasFilters = $filterQ !== '' || $filterSeverity !== '' || $filterKevOnly || $filterTechId !== null || $filterTechKey !== null || $filterCwe !== '';
 $trackedTechCount = count(array_filter($techs, static fn(array $tech): bool => !empty($tech['is_tracked'])));
 ?>
 <div id="intelPage" data-active-modal="<?= $esc((string)($activeModal ?? '')) ?>"
@@ -317,9 +324,24 @@ $trackedTechCount = count(array_filter($techs, static fn(array $tech): bool => !
         <select name="cve_tech">
           <option value=""><?= $esc($t('Tutte le tecnologie')) ?></option>
           <?php foreach ($techs as $tech): ?>
-            <?php $tid = (int)($tech['id'] ?? 0); ?>
-            <option value="<?= $tid ?>" <?= $filterTechId === $tid ? 'selected' : '' ?>>
-              <?= $esc((string)($tech['name'] ?? '') . (!empty($tech['vendor']) ? ' (' . $tech['vendor'] . ')' : '')) ?>
+            <?php
+              $tid = (int)($tech['id'] ?? 0);
+              $techKey = trim((string)($tech['tech_key'] ?? ''));
+              if ($techKey === '') {
+                  $techKey = strtolower(trim((string)($tech['name'] ?? '')));
+              }
+              $techValue = $techKey !== '' ? $techKey : (string)$tid;
+              $techLabel = $techKey !== '' ? $techKey : (string)($tech['name'] ?? '');
+              if (!empty($tech['vendor'])) {
+                  $techLabel .= ' (' . (string)$tech['vendor'] . ')';
+              }
+              $techSelected = $filterTechRaw !== '' && (
+                  $filterTechRaw === $techValue
+                  || ($filterTechId !== null && $filterTechId === $tid)
+              );
+            ?>
+            <option value="<?= $esc($techValue) ?>" <?= $techSelected ? 'selected' : '' ?>>
+              <?= $esc($techLabel) ?>
             </option>
           <?php endforeach; ?>
         </select>

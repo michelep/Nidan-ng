@@ -9,18 +9,21 @@ import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from app.api.router import api_router
-from app.core.background_engine import intel_sync_loop, monitor_loop, report_schedules_loop, scan_schedules_loop
+from app.core.background_engine import intel_sync_loop, monitor_loop, report_schedules_loop, scan_schedules_loop, supervise_worker
 from app.core.config import settings
+from app.core.logging_config import setup_logging
+
+setup_logging()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     stop_event = asyncio.Event()
     tasks = [
-        asyncio.create_task(intel_sync_loop(stop_event)),
-        asyncio.create_task(scan_schedules_loop(stop_event, poll_seconds=15)),
-        asyncio.create_task(monitor_loop(stop_event, poll_seconds=10)),
-        asyncio.create_task(report_schedules_loop(stop_event, poll_seconds=60)),
+        asyncio.create_task(supervise_worker("intel_sync", intel_sync_loop, stop_event)),
+        asyncio.create_task(supervise_worker("scan_scheduler", scan_schedules_loop, stop_event, poll_seconds=15)),
+        asyncio.create_task(supervise_worker("monitor", monitor_loop, stop_event)),
+        asyncio.create_task(supervise_worker("report_scheduler", report_schedules_loop, stop_event, poll_seconds=60)),
     ]
     try:
         yield

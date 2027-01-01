@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.core.acl import require_acl
 from app.core.database import get_db
+from app.core.worker_heartbeats import list_worker_heartbeats
 from app.core.security import get_current_user
 from app.models.models import ActionLog, RetentionPolicy, RetentionRun, User
 from app.retention.engine import (
@@ -141,6 +142,11 @@ def update_retention_policy(
     return serialize_policy(policy)
 
 
+@retention_router.get("/worker-heartbeats", dependencies=[Depends(require_acl("retention", "read"))])
+def retention_worker_heartbeats(db: Session = Depends(get_db)):
+    return {"items": list_worker_heartbeats(db)}
+
+
 @retention_router.get("/telemetry", dependencies=[Depends(require_acl("retention", "read"))])
 def retention_telemetry(db: Session = Depends(get_db)):
     return get_retention_telemetry(db)
@@ -202,7 +208,7 @@ def retention_run_now(
         if enabled_count is None:
             raise HTTPException(status_code=400, detail="Nessuna policy di retention abilitata")
 
-    worker_path = Path(__file__).resolve().parents[2] / "retention_worker.py"
+    worker_path = Path(__file__).resolve().parents[2] / "workers" / "retention_worker.py"
     if not worker_path.is_file():
         raise HTTPException(status_code=500, detail="Worker retention non disponibile")
 

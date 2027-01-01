@@ -51,7 +51,7 @@ $perPage = 25;
 $search = trim((string)($_GET['q'] ?? ''));
 $onlyUnacknowledged = ((string)($_GET['only_unacknowledged'] ?? '')) === '1';
 
-$allowedSorts = ['id', 'detected_at', 'event_type', 'ip_address', 'summary'];
+$allowedSorts = ['id', 'detected_at', 'event_type', 'network_name', 'ip_address', 'summary'];
 $sort = (string)($_GET['sort'] ?? 'detected_at');
 if (!in_array($sort, $allowedSorts, true)) {
     $sort = 'detected_at';
@@ -112,6 +112,7 @@ $sortColumns = [
     'id' => 'ID',
     'detected_at' => 'Data / Ora',
     'event_type' => 'Tipo',
+    'network_name' => 'Rete',
     'ip_address' => 'Host / Porta',
     'summary' => 'Descrizione',
 ];
@@ -196,6 +197,10 @@ $sortLink = function (string $column) use ($sort, $dir, $buildUrl): array {
           <td><code>#<?= $evId ?></code></td>
           <td><?= htmlspecialchars($detectedDisplay, ENT_QUOTES, 'UTF-8') ?></td>
           <td><code><?= htmlspecialchars((string)($ev['event_type'] ?? ''), ENT_QUOTES, 'UTF-8') ?></code></td>
+          <td>
+            <?php $evNetworkName = trim((string)($ev['network_name'] ?? '')); ?>
+            <?= $evNetworkName !== '' ? htmlspecialchars($evNetworkName, ENT_QUOTES, 'UTF-8') : '<span class="muted">—</span>' ?>
+          </td>
           <td><?= $portInfoHtml ?></td>
           <td><?= htmlspecialchars((string)($ev['summary'] ?? ''), ENT_QUOTES, 'UTF-8') ?></td>
           <td>
@@ -220,7 +225,7 @@ $sortLink = function (string $column) use ($sort, $dir, $buildUrl): array {
         </tr>
       <?php endforeach; ?>
       <?php if (!$events): ?>
-        <tr><td colspan="6" class="muted">Nessun evento trovato.</td></tr>
+        <tr><td colspan="7" class="muted">Nessun evento trovato.</td></tr>
       <?php endif; ?>
     </tbody>
   </table>

@@ -2,24 +2,24 @@
 # Author: Michele "o-zone@zerozone.it" Pinassi
 # License: GPL3
 #
-# Host enrichment plugin matching detected technologies and versions against CVE affected ranges,
-# recording vulnerable findings and events.
+# Host enrichment plugin matching normalized host technologies and versions against CVE
+# affected ranges, recording host_cve_matches and confirmed HostVulnerability findings.
 
-from packaging.version import InvalidVersion, Version
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
 from app.core.events import emit_event
 from app.enrichments.base import BaseEnricher
 from app.models.models import (
-    CveAffectedTechnology,
-    CveEntry,
     Host,
+    HostCveMatch,
     HostTechnology,
     HostVulnerability,
     Port,
     Technology,
     Vulnerability,
 )
+from app.tech.service import normalize_host_technologies, rebuild_host_cve_matches
 
 
 def _emit_vulnerability_event(
@@ -27,15 +27,17 @@ def _emit_vulnerability_event(
     *,
     host_id: int,
     host_vulnerability: HostVulnerability,
-    cve: CveEntry,
-    vulnerability: Vulnerability,
-    host_technology: HostTechnology,
+    cve_id: str,
+    severity: str,
+    cvss_v3_score,
+    tech_key: str,
+    version_norm: str | None,
+    port_id: int | None,
 ) -> None:
     host = db.get(Host, host_id)
     if not host:
         return
-
-    port = db.get(Port, host_technology.port_id) if host_technology.port_id else None
+    port = db.get(Port, port_id) if port_id else None
     location = f" ({port.protocol.upper()}/{port.port_number})" if port else ""
     emit_event(
         db,
@@ -45,50 +47,18 @@ def _emit_vulnerability_event(
         port_id=port.id if port else None,
         port_number=port.port_number if port else None,
         protocol=port.protocol if port else None,
-        summary=f"Nuova vulnerabilità {cve.cve_id} su {host.ip_address}{location}",
+        summary=f"Nuova vulnerabilità {cve_id} su {host.ip_address}{location}",
         details={
-            "cve_id": cve.cve_id,
-            "severity": cve.severity,
-            "cvss_v3_score": float(cve.cvss_v3_score) if cve.cvss_v3_score is not None else None,
-            "technology": host_technology.technology.name if host_technology.technology else None,
-            "detected_version": host_technology.detected_version,
+            "cve_id": cve_id,
+            "severity": severity,
+            "cvss_v3_score": float(cvss_v3_score) if cvss_v3_score is not None else None,
+            "technology": tech_key,
+            "tech_key": tech_key,
+            "detected_version": version_norm,
             "host_vulnerability_id": host_vulnerability.id,
-            "vulnerability_id": vulnerability.id,
+            "vulnerability_id": host_vulnerability.vulnerability_id,
         },
     )
-
-
-def _parse_ver(v: str | None) -> Version | None:
-    if not v:
-        return None
-    cleaned = v.strip().lstrip("vV")
-    try:
-        return Version(cleaned)
-    except InvalidVersion:
-        return None
-
-
-def _version_in_range(detected: str | None, aff: CveAffectedTechnology) -> bool:
-    if not detected:
-        return False
-    v_det = _parse_ver(detected)
-    if v_det is None:
-        return False
-
-    s_inc = _parse_ver(aff.version_start_including)
-    s_exc = _parse_ver(aff.version_start_excluding)
-    e_inc = _parse_ver(aff.version_end_including)
-    e_exc = _parse_ver(aff.version_end_excluding)
-
-    if s_inc is not None and v_det < s_inc:
-        return False
-    if s_exc is not None and v_det <= s_exc:
-        return False
-    if e_inc is not None and v_det > e_inc:
-        return False
-    if e_exc is not None and v_det >= e_exc:
-        return False
-    return True
 
 
 class CveVersionMatcherEnricher(BaseEnricher):
@@ -96,65 +66,87 @@ class CveVersionMatcherEnricher(BaseEnricher):
     enabled = True
 
     def enrich_host(self, db: Session, host_id: int) -> dict:
+        unnormalized = db.scalar(
+            select(HostTechnology.id)
+            .where(HostTechnology.host_id == host_id, HostTechnology.tech_key.is_(None))
+            .limit(1)
+        )
+        if unnormalized is not None:
+            normalize_host_technologies(db, host_id)
+        match_result = rebuild_host_cve_matches(db, host_id)
+        matches = match_result.get("matches") or []
         matched_cves: list[str] = []
-        host_techs = db.scalars(
-            select(HostTechnology)
-            .join(Technology, HostTechnology.technology_id == Technology.id)
-            .where(HostTechnology.host_id == host_id, Technology.is_tracked.is_(True))
-        ).all()
-
-        for ht in host_techs:
-            affected_rows = db.scalars(
-                select(CveAffectedTechnology).where(
-                    CveAffectedTechnology.technology_id == ht.technology_id,
-                    CveAffectedTechnology.is_vulnerable.is_(True),
+        needs_review_cves: list[str] = []
+        unverified_cves: list[str] = []
+        for item in matches:
+            status = str(item.get("status") or "")
+            cve_id = str(item.get("cve_id") or "")
+            if status == "needs_review":
+                if cve_id and cve_id not in needs_review_cves:
+                    needs_review_cves.append(cve_id)
+                continue
+            if status == "unverified":
+                if cve_id and cve_id not in unverified_cves:
+                    unverified_cves.append(cve_id)
+                continue
+            if status != "matched":
+                continue
+            cve = item.get("cve")
+            ht = item.get("host_technology")
+            if cve is None or ht is None:
+                continue
+            tech_key = str(item.get("tech_key") or ht.tech_key or "")
+            tech = db.get(Technology, ht.technology_id) if ht.technology_id else None
+            tech_name = tech.name if tech is not None else tech_key
+            vuln = db.scalar(select(Vulnerability).where(Vulnerability.cve_id == cve.cve_id))
+            if not vuln:
+                vuln = Vulnerability(
+                    cve_id=cve.cve_id,
+                    title=f"{cve.cve_id} su tecnologia {tech_name}",
+                    description=cve.summary,
+                    severity=cve.severity if cve.severity != "none" else "medium",
+                    cvss_score=cve.cvss_v3_score or cve.cvss_v4_score,
                 )
-            ).all()
-
-            for aff in affected_rows:
-                if _version_in_range(ht.detected_version, aff):
-                    cve = db.scalar(select(CveEntry).where(CveEntry.cve_id == aff.cve_id))
-                    if not cve:
-                        continue
-
-                    vuln = db.scalar(select(Vulnerability).where(Vulnerability.cve_id == cve.cve_id))
-                    if not vuln:
-                        vuln = Vulnerability(
-                            cve_id=cve.cve_id,
-                            title=f"{cve.cve_id} su tecnologia {ht.technology.name}",
-                            description=cve.summary,
-                            severity=cve.severity if cve.severity != "none" else "medium",
-                            cvss_score=cve.cvss_v3_score or cve.cvss_v4_score,
-                        )
-                        db.add(vuln)
-                        db.flush()
-
-                    hv = db.scalar(
-                        select(HostVulnerability).where(
-                            HostVulnerability.host_id == host_id,
-                            HostVulnerability.vulnerability_id == vuln.id,
-                            HostVulnerability.port_id == ht.port_id,
-                        )
-                    )
-                    if not hv:
-                        hv = HostVulnerability(
-                            host_id=host_id,
-                            port_id=ht.port_id,
-                            vulnerability_id=vuln.id,
-                            source="cve_matcher",
-                            status="open",
-                            evidence=f"Tecnologia {ht.technology.name} versione {ht.detected_version}",
-                        )
-                        db.add(hv)
-                        db.flush()
-                        _emit_vulnerability_event(
-                            db,
-                            host_id=host_id,
-                            host_vulnerability=hv,
-                            cve=cve,
-                            vulnerability=vuln,
-                            host_technology=ht,
-                        )
-                    matched_cves.append(cve.cve_id)
-
-        return {"plugin": self.name, "host_id": host_id, "matched_cves": matched_cves}
+                db.add(vuln)
+                db.flush()
+            port_id = item.get("port_id")
+            hv = db.scalar(
+                select(HostVulnerability).where(
+                    HostVulnerability.host_id == host_id,
+                    HostVulnerability.vulnerability_id == vuln.id,
+                    HostVulnerability.port_id == port_id,
+                )
+            )
+            if hv is None:
+                version_label = item.get("version_norm") or ht.detected_version or "n/d"
+                hv = HostVulnerability(
+                    host_id=host_id,
+                    port_id=port_id,
+                    vulnerability_id=vuln.id,
+                    source="cve_matcher",
+                    status="open",
+                    evidence=f"Tecnologia {tech_key} versione {version_label}",
+                )
+                db.add(hv)
+                db.flush()
+                _emit_vulnerability_event(
+                    db,
+                    host_id=host_id,
+                    host_vulnerability=hv,
+                    cve_id=cve.cve_id,
+                    severity=cve.severity if cve.severity != "none" else "medium",
+                    cvss_v3_score=cve.cvss_v3_score,
+                    tech_key=tech_key,
+                    version_norm=item.get("version_norm"),
+                    port_id=port_id,
+                )
+            if cve.cve_id not in matched_cves:
+                matched_cves.append(cve.cve_id)
+        return {
+            "plugin": self.name,
+            "host_id": host_id,
+            "matched_cves": matched_cves,
+            "needs_review_cves": needs_review_cves,
+            "unverified_cves": unverified_cves,
+            "counts": match_result.get("counts") or {},
+        }

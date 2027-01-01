@@ -2,19 +2,32 @@
 Description=Nidan-ng Backend API (FastAPI / Uvicorn)
 After=network.target mariadb.service
 Wants=mariadb.service
+# Non fermare il servizio dopo crash ripetuti (OOM/restart loop): il supervisore applicativo
+# registra heartbeat/errori e systemd deve continuare a tentare il riavvio.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=nidan
 Group=nidan
 WorkingDirectory=/opt/nidan-ng/backend
+# Precedenza configurazione: le variabili in EnvironmentFile sono già nell'ambiente del processo
+# e vincono su backend/.env (pydantic-settings). backend/.env viene caricato solo se il processo
+# parte con WorkingDirectory=/opt/nidan-ng/backend; usare /etc/nidan/backend.env come sorgente
+# autorevole in produzione.
 EnvironmentFile=/etc/nidan/backend.env
 ExecStart=/opt/nidan-ng/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 Restart=always
 RestartSec=5
+TimeoutStopSec=30
+# Log applicativi: stderr -> journald (Abilitare LOG_ENABLE_FILE=true e LOG_DIR per file rotante).
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nidan-backend
+# WatchdogSec: abilitare SOLO dopo aver collegato sd_notify/health watchdog reale.
+# WatchdogSec=60
 NoNewPrivileges=true
 PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
-

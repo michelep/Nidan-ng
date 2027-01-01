@@ -167,66 +167,32 @@ def resolve_host_for_observation(
     hostname: str | None,
     mac_address: str | None,
     port_signatures: list[str],
+    fqdn: str | None = None,
+    tls_sha256: str | None = None,
+    ssh_sha256: str | None = None,
+    snmp_id: str | None = None,
+    source: str = "ingest",
 ) -> tuple[Host, bool, bool]:
-    """Trova/crea l'host, riconoscendolo su un nuovo IP tramite fingerprint.
+    """Trova/crea l'host tramite reconciliazione identità DHCP-aware.
 
-    Restituisce ``(host, is_new_host, was_up)``.
+    Restituisce ``(host, is_new_host, was_up)``. Solo un match forte univoco
+    sposta l'IP del nodo; match ambigui/medi/deboli creano candidati in revisione.
     """
-    normalized_mac = normalize_mac(mac_address)
-    if not (hostname or "").strip():
+    if not (hostname or "").strip() and not (fqdn or "").strip():
         hostname = resolve_hostname(ip_address)
-    fingerprint = compute_host_fingerprint(normalized_mac, hostname, port_signatures)
+    from app.identity.service import reconcile_observation
 
-    host = db.scalar(select(Host).where(Host.ip_address == ip_address))
-
-    # Host non presente su questo IP: prova a riconoscerlo tramite fingerprint (cambio IP).
-    if host is None and fingerprint:
-        candidates = db.scalars(
-            select(Host)
-            .where(Host.fingerprint == fingerprint, Host.ip_address != ip_address)
-            .order_by(Host.last_seen_at.desc())
-        ).all()
-        for candidate in candidates:
-            same_hostname = bool(
-                hostname
-                and candidate.hostname
-                and candidate.hostname.strip().lower() == hostname.strip().lower()
-            )
-            if not _is_strong(fingerprint) and not same_hostname:
-                continue
-
-            old_ip = candidate.ip_address
-            candidate.ip_address = ip_address
-            if normalized_mac:
-                candidate.mac_address = normalized_mac
-            if hostname and not candidate.hostname:
-                candidate.hostname = hostname
-            candidate.fingerprint = fingerprint
-            db.flush()
-            logger.info(
-                "Host riconosciuto su nuovo IP: %s -> %s (fingerprint=%s)",
-                old_ip,
-                ip_address,
-                fingerprint,
-            )
-            return candidate, False, candidate.status == "up"
-
-    if host is not None:
-        if normalized_mac:
-            host.mac_address = normalized_mac
-        if hostname and not host.hostname:
-            host.hostname = hostname
-        if fingerprint:
-            host.fingerprint = fingerprint
-        return host, False, host.status == "up"
-
-    host = Host(
+    result = reconcile_observation(
+        db,
         ip_address=ip_address,
         hostname=hostname,
-        mac_address=normalized_mac,
-        fingerprint=fingerprint,
-        status="unknown",
+        mac_address=mac_address,
+        port_signatures=port_signatures,
+        fqdn=fqdn,
+        tls_sha256=tls_sha256,
+        ssh_sha256=ssh_sha256,
+        snmp_id=snmp_id,
+        source=source,
+        dry_run=False,
     )
-    db.add(host)
-    db.flush()
-    return host, True, False
+    return result["host"], bool(result.get("is_new_host")), bool(result.get("was_up"))
